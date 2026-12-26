@@ -1,352 +1,626 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
-  FileSpreadsheet, Plus, Search, AlertCircle, ChevronRight, Building2, ArrowRight
+  Briefcase,
+  Plus,
+  Search,
+  FileBarChart2,
+  AlertTriangle,
+  Pencil,
+  CheckCircle2,
+  ChevronRight,
+  X
 } from 'lucide-react';
 import {
-  NS_TIERS, HP_AREAS, HP_PACKAGES, HP_FUNNEL_STAGES, formatNtd
+  NS_TRUST_GRID,
+  NS_CUSTOMER_GRADES,
+  NS_REPURCHASE_OPTIONS,
+  NS_RECRUIT_STATUS_OPTIONS,
+  HP_AREAS,
+  HP_PACKAGES,
+  HP_FUNNEL_STAGES,
+  computeCompositeTier,
+  computeNanShanMetrics,
+  formatNtd
 } from '../lib/scoring.js';
 
-/**
- * 業務分頁：南山人壽 (XY_NS) ＋ HY.Pingu (XY_HP) 同頁切換，底層資料嚴格分庫隔離
- */
+function getCurrentHpStageIndex(proj) {
+  let idx = 0;
+  HP_FUNNEL_STAGES.forEach((st, i) => {
+    if (proj[st.dateField]) idx = i;
+  });
+  return idx;
+}
+
 export default function BusinessPage({
+  tables,
   todayStr,
-  nsMetrics,
-  nsClients,
-  hpClients,
-  hpProjects,
-  onSelectNsClient,
-  onOpenSupervisorReport,
-  onAddNsClient,
-  onAddHpClientAndProject,
-  onAdvanceHpStage
+  onSelectClient,
+  onUpsertClient,
+  onCreateHpDeal,
+  onUpsertHpProject,
+  onOpenSupervisorReport
 }) {
-  const [bizTab, setBizTab] = useState('ns');
-  const [search, setSearch] = useState('');
+  const [subTab, setSubTab] = useState('ns');
+  const [searchQuery, setSearchQuery] = useState('');
 
-  // 新增南山客戶表單
-  const [showAddNs, setShowAddNs] = useState(false);
-  const [nsName, setNsName] = useState('');
-  const [nsNick, setNsNick] = useState('');
-  const [nsTier, setNsTier] = useState('B1');
-  const [nsPhone, setNsPhone] = useState('');
-  const [nsCadence, setNsCadence] = useState(14);
+  // 南山新增／編輯名單表單（嚴格拆成 4 欄，A1/A2/B1/B2 絕不出現於手選下拉）
+  const [showClientModal, setShowClientModal] = useState(false);
+  const [editingClientId, setEditingClientId] = useState('');
+  const [cliName, setCliName] = useState('');
+  const [cliNickname, setCliNickname] = useState('');
+  const [cliPhone, setCliPhone] = useState('');
+  const [trustCode, setTrustCode] = useState('a');
+  const [customerGrade, setCustomerGrade] = useState('');
+  const [repurchase1y, setRepurchase1y] = useState('under_1y');
+  const [recruitStatus, setRecruitStatus] = useState('');
+  const [cliNotes, setCliNotes] = useState('');
 
-  // 新增 HY.Pingu 客戶與專案表單
-  const [showAddHp, setShowAddHp] = useState(false);
-  const [hpBizName, setHpBizName] = useState('');
-  const [hpContact, setHpContact] = useState('');
+  // HY.Pingu 新增案件表單（MF-2：先寫 hp_clients 再寫 hp_projects）
+  const [showHpForm, setShowHpForm] = useState(false);
+  const [hpName, setHpName] = useState('');
   const [hpArea, setHpArea] = useState('北投');
-  const [hpChannel, setHpChannel] = useState('線下');
-  const [hpSelectedPkgs, setHpSelectedPkgs] = useState(['品牌官網', 'LINE 官方帳號']);
-  const [hpQuote, setHpQuote] = useState('12000');
+  const [hpPkg, setHpPkg] = useState('品牌官網');
+  const [hpQuote, setHpQuote] = useState('');
 
-  const filteredNs = (nsClients || []).filter(
-    (c) =>
-      !c.is_deleted &&
-      (!search ||
-        String(c.display_name || '').includes(search) ||
-        String(c.nickname || '').includes(search) ||
-        String(c.tier || '').toLowerCase().includes(search.toLowerCase()))
+  const nsMetrics = useMemo(() => computeNanShanMetrics(tables, todayStr), [tables, todayStr]);
+
+  const nsClients = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return (tables.ns_clients || [])
+      .filter((c) => !c.is_deleted)
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          String(c.display_name || '').toLowerCase().includes(q) ||
+          String(c.nickname || '').toLowerCase().includes(q) ||
+          computeCompositeTier(c).toLowerCase().includes(q)
+        );
+      });
+  }, [tables.ns_clients, searchQuery]);
+
+  const hpClientMap = useMemo(
+    () => Object.fromEntries((tables.hp_clients || []).filter((c) => !c.is_deleted).map((c) => [c.id, c])),
+    [tables.hp_clients]
   );
 
-  const hpClientMap = Object.fromEntries((hpClients || []).map((c) => [c.id, c]));
-  const activeHpProjects = (hpProjects || []).filter((p) => !p.is_deleted && !p.lost_date);
+  const hpProjects = useMemo(
+    () => (tables.hp_projects || []).filter((p) => !p.is_deleted),
+    [tables.hp_projects]
+  );
 
-  const getProjectStageIndex = (p) => {
-    for (let i = HP_FUNNEL_STAGES.length - 1; i >= 0; i--) {
-      if (p[HP_FUNNEL_STAGES[i].dateField]) return i;
-    }
-    return 0;
+  const openNewClientModal = () => {
+    setEditingClientId('');
+    setCliName('');
+    setCliNickname('');
+    setCliPhone('');
+    setTrustCode('a');
+    setCustomerGrade('');
+    setRepurchase1y('under_1y');
+    setRecruitStatus('');
+    setCliNotes('');
+    setShowClientModal(true);
   };
 
-  const handleSaveNsClient = (e) => {
+  const openEditClientModal = (c, e) => {
+    e.stopPropagation();
+    setEditingClientId(c.id);
+    setCliName(c.display_name || '');
+    setCliNickname(c.nickname || '');
+    setCliPhone(c.phone || '');
+    setTrustCode(c.trust_code || 'a');
+    setCustomerGrade(c.customer_grade || '');
+    setRepurchase1y(c.repurchase_1y || 'under_1y');
+    setRecruitStatus(c.recruit_status || '');
+    setCliNotes(c.preferences_notes || '');
+    setShowClientModal(true);
+  };
+
+  const previewTier = computeCompositeTier({
+    trust_code: trustCode,
+    customer_grade: customerGrade,
+    repurchase_1y: customerGrade === 'A' || customerGrade === 'B' ? repurchase1y : '',
+    recruit_status: recruitStatus
+  });
+
+  const handleSaveClient = async (e) => {
     e.preventDefault();
-    if (!nsName.trim()) return;
-    onAddNsClient({
-      display_name: nsName.trim(),
-      nickname: nsNick.trim() || nsName.trim(),
-      tier: nsTier,
-      phone: nsPhone.trim(),
-      cadence_days: Number(nsCadence) || 14,
-      last_contact_date: todayStr
+    if (!cliName.trim() || !trustCode) return;
+    await onUpsertClient({
+      id: editingClientId || undefined,
+      display_name: cliName.trim(),
+      nickname: cliNickname.trim(),
+      phone: cliPhone.trim(),
+      trust_code: trustCode,
+      customer_grade: customerGrade,
+      repurchase_1y: customerGrade === 'A' || customerGrade === 'B' ? repurchase1y : '',
+      recruit_status: recruitStatus,
+      tier: previewTier,
+      preferences_notes: cliNotes.trim()
     });
-    setNsName('');
-    setNsNick('');
-    setNsPhone('');
-    setShowAddNs(false);
+    setShowClientModal(false);
   };
 
-  const toggleHpPkg = (pkg) => {
-    setHpSelectedPkgs((prev) => (prev.includes(pkg) ? prev.filter((x) => x !== pkg) : [...prev, pkg]));
-  };
-
-  const handleSaveHp = (e) => {
+  const handleCreateHpProject = async (e) => {
     e.preventDefault();
-    if (!hpBizName.trim()) return;
-    onAddHpClientAndProject({
-      business_name: hpBizName.trim(),
-      contact_name: hpContact.trim(),
+    if (!hpName.trim()) return;
+    await onCreateHpDeal({
+      business_name: hpName.trim(),
       area: hpArea,
-      channel: hpChannel,
-      packages: hpSelectedPkgs.join(','),
-      quote_amount: Number(hpQuote) || 0,
+      packages: hpPkg,
+      quote_amount: Number(hpQuote || 0),
       inquiry_date: todayStr
     });
-    setHpBizName('');
-    setHpContact('');
-    setShowAddHp(false);
+    setHpName('');
+    setHpQuote('');
+    setShowHpForm(false);
+  };
+
+  const handleAdvanceHpStage = async (proj, targetStage) => {
+    // 僅送 hp_projects 合法欄位，階段由日期欄位推導
+    await onUpsertHpProject({
+      ...proj,
+      [targetStage.dateField]: proj[targetStage.dateField] || todayStr
+    });
   };
 
   return (
     <div className="space-y-4">
-      {/* 雙業務分庫切換器 */}
-      <div className="grid grid-cols-2 bg-slate-200/80 p-1 rounded-2xl text-xs font-bold">
+      {/* 分庫切換（XY_NS vs XY_HP） */}
+      <div className="bg-slate-200/80 p-1 rounded-2xl grid grid-cols-2 gap-1 text-xs font-bold">
         <button
           type="button"
-          onClick={() => setBizTab('ns')}
-          className={`py-2.5 rounded-xl transition-all ${
-            bizTab === 'ns' ? 'bg-slate-900 text-white shadow' : 'text-slate-600'
+          onClick={() => setSubTab('ns')}
+          className={`py-2 rounded-xl transition-all ${
+            subTab === 'ns' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
           }`}
         >
-          南山人壽（XY_NS）
+          南山人壽 (XY_NS)
         </button>
         <button
           type="button"
-          onClick={() => setBizTab('hp')}
-          className={`py-2.5 rounded-xl transition-all ${
-            bizTab === 'hp' ? 'bg-orange-600 text-white shadow' : 'text-slate-600'
+          onClick={() => setSubTab('hp')}
+          className={`py-2 rounded-xl transition-all ${
+            subTab === 'hp' ? 'bg-white text-orange-700 shadow-sm' : 'text-slate-500'
           }`}
         >
-          HY.Pingu 接案（XY_HP）
+          HY.Pingu 接案 (XY_HP)
         </button>
       </div>
 
-      {bizTab === 'ns' ? (
-        <>
-          {/* 南山週／月獨立百分卡 + 主管匯出 */}
-          <section className="bg-slate-900 text-white rounded-3xl p-4 shadow-md space-y-3">
+      {subTab === 'ns' ? (
+        <div className="space-y-4">
+          {/* 週／月活動量概覽 + 主管檢視模式入口 */}
+          <section className="bg-slate-900 text-white rounded-3xl p-4 space-y-3 shadow-lg">
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-[11px] text-sky-300 font-semibold">週與月獨立計分（月依日期歸月）</div>
-                <h2 className="font-bold text-base">南山週／月百分卡</h2>
+                <div className="text-[11px] text-slate-400">本週銷售百分卡</div>
+                <div className="text-2xl font-black text-sky-400">
+                  {nsMetrics.weekSales.points} <span className="text-xs font-normal text-slate-400">/ 100 分</span>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={onOpenSupervisorReport}
-                className="px-3 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-bold flex items-center gap-1"
+                className="px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5" />
-                張育銓主管檢視
+                <FileBarChart2 className="w-4 h-4" />
+                主管檢視模式
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="bg-white/10 rounded-2xl p-3">
-                <div className="text-[11px] text-slate-300">本週銷售百分卡</div>
-                <div className="flex items-baseline gap-1 mt-0.5">
-                  <span className="text-2xl font-black text-white">{nsMetrics.weekSales.points}</span>
-                  <span className="text-xs text-slate-400">/ 100 分</span>
-                </div>
-                <div className="w-full h-1.5 bg-white/15 rounded-full mt-2 overflow-hidden">
-                  <div className="h-full bg-sky-400 rounded-full" style={{ width: `${Math.min(100, nsMetrics.weekSales.points)}%` }} />
-                </div>
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="bg-slate-800/80 rounded-xl p-2">
+                <div className="text-[10px] text-slate-400">本週約訪</div>
+                <div className="text-sm font-bold">{nsMetrics.weekSales.counts.appt} 通</div>
               </div>
+              <div className="bg-slate-800/80 rounded-xl p-2">
+                <div className="text-[10px] text-slate-400">本週面談</div>
+                <div className="text-sm font-bold">{nsMetrics.weekSales.counts.meeting} 場</div>
+              </div>
+              <div className="bg-slate-800/80 rounded-xl p-2">
+                <div className="text-[10px] text-slate-400">本週增員</div>
+                <div className="text-sm font-bold text-purple-300">{nsMetrics.weekRecruit.points} 分</div>
+              </div>
+            </div>
 
-              <div className="bg-white/10 rounded-2xl p-3">
-                <div className="text-[11px] text-slate-300">本月獨立統計 ({nsMetrics.monthKey})</div>
-                <div className="flex items-baseline gap-1 mt-0.5">
-                  <span className="text-2xl font-black text-emerald-300">{nsMetrics.monthSales.points}</span>
-                  <span className="text-xs text-slate-400">/ 400+ 分</span>
-                </div>
-                <div className="text-[10px] text-slate-300 mt-1.5">
-                  季累計淨加權：{formatNtd(nsMetrics.seasonPremium.net)}
-                </div>
-              </div>
+            <div className="text-[11px] bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-2 text-amber-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <span>瓶頸診斷：{nsMetrics.weekSales.bottleneck}</span>
             </div>
           </section>
 
-          {/* 客戶搜尋與新增 */}
-          <div className="flex gap-2">
+          {/* 搜尋與新增南山名單 */}
+          <div className="flex items-center gap-2">
             <div className="flex-1 relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜尋南山客戶姓名 / 暱稱 / 分級…"
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-white border border-slate-200 text-xs"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜尋姓名、暱稱或分級（如 B1・p）…"
+                className="w-full pl-9 pr-3 py-2.5 rounded-2xl border border-slate-200 bg-white text-xs"
               />
             </div>
             <button
               type="button"
-              onClick={() => setShowAddNs((v) => !v)}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-semibold flex items-center gap-1 shrink-0"
+              onClick={openNewClientModal}
+              className="px-3.5 py-2.5 rounded-2xl bg-slate-900 text-white text-xs font-bold flex items-center gap-1 shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" /> 新增客戶
+              <Plus className="w-4 h-4" />
+              新增名單
             </button>
           </div>
 
-          {showAddNs && (
-            <form onSubmit={handleSaveNsClient} className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-800">新增南山客戶（ID 前綴 NS-）</div>
-              <div className="grid grid-cols-2 gap-2">
-                <input type="text" value={nsName} onChange={(e) => setNsName(e.target.value)} placeholder="客戶姓名*" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-                <input type="text" value={nsNick} onChange={(e) => setNsNick(e.target.value)} placeholder="暱稱（@ 標記用）" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+          {/* 客戶清單 */}
+          <div className="space-y-2">
+            {nsClients.length === 0 ? (
+              <div className="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-200">
+                尚未建立南山名單，點擊右上角「新增名單」開始。
               </div>
+            ) : (
+              nsClients.map((c) => {
+                const badge = computeCompositeTier(c);
+                const overdue = !c.dnc_flag && c.next_contact_date && c.next_contact_date < todayStr;
+                return (
+                  <div
+                    key={c.id}
+                    onClick={() => onSelectClient(c)}
+                    className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-sm hover:border-indigo-300 cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-xs font-extrabold shrink-0">
+                          {badge}
+                        </span>
+                        <span className="font-bold text-sm text-slate-900 truncate">{c.display_name}</span>
+                        {c.nickname && (
+                          <span className="text-xs text-slate-400 truncate">({c.nickname})</span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
+                        <span>下次定聯：{c.next_contact_date || '未排'}</span>
+                        {overdue && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[10px]">
+                            已逾期
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => openEditClientModal(c, e)}
+                        title="編輯分級與基本資料"
+                        className="p-2 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-700"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <ChevronRight className="w-4 h-4 text-slate-300" />
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : (
+        /* HY.Pingu 7 階段獨立漏斗（MF-2：hp_clients + hp_projects） */
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                <Briefcase className="w-4 h-4 text-orange-600" />
+                HY.Pingu 7 階段案件漏斗
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                詢問 → 診斷 → 提案 → 報價 → 成交（收到訂金或簽約）→ 製作中 → 交付
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHpForm((v) => !v)}
+              className="px-3 py-2 rounded-xl bg-orange-600 text-white text-xs font-bold flex items-center gap-1 shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              新案件
+            </button>
+          </div>
+
+          {showHpForm && (
+            <form
+              onSubmit={handleCreateHpProject}
+              className="bg-white rounded-3xl p-4 border border-orange-200 shadow-sm space-y-2.5"
+            >
+              <div className="text-xs font-bold text-slate-800">建立 HY.Pingu 新商機</div>
+              <input
+                type="text"
+                value={hpName}
+                onChange={(e) => setHpName(e.target.value)}
+                placeholder="店家／品牌名稱（如：北投老字號咖啡）"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+              />
               <div className="grid grid-cols-3 gap-2">
-                <select value={nsTier} onChange={(e) => setNsTier(e.target.value)} className="px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white">
-                  {NS_TIERS.map((t) => <option key={t} value={t}>分級 {t}</option>)}
+                <select
+                  value={hpArea}
+                  onChange={(e) => setHpArea(e.target.value)}
+                  className="px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                >
+                  {HP_AREAS.map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
                 </select>
-                <input type="tel" value={nsPhone} onChange={(e) => setNsPhone(e.target.value)} placeholder="電話" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-                <input type="number" value={nsCadence} onChange={(e) => setNsCadence(e.target.value)} placeholder="定聯天數" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+                <select
+                  value={hpPkg}
+                  onChange={(e) => setHpPkg(e.target.value)}
+                  className="px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                >
+                  {HP_PACKAGES.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  value={hpQuote}
+                  onChange={(e) => setHpQuote(e.target.value)}
+                  placeholder="報價金額"
+                  className="px-2.5 py-2 rounded-xl border border-slate-200 text-xs"
+                />
               </div>
-              <button type="submit" className="w-full py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">
-                建立客戶卡
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-orange-600 text-white text-xs font-bold"
+              >
+                新增至詢問階段
               </button>
             </form>
           )}
 
-          {/* 客戶卡列表（點擊開啟抽屜記錄面談以上動作） */}
-          <div className="space-y-2.5">
-            {filteredNs.map((cli) => {
-              const isOverdue = !cli.dnc_flag && cli.next_contact_date && cli.next_contact_date < todayStr;
-              return (
-                <button
-                  key={cli.id}
-                  type="button"
-                  onClick={() => onSelectNsClient(cli)}
-                  className="w-full bg-white border border-slate-200 hover:border-indigo-400 rounded-2xl p-3.5 text-left shadow-sm flex items-center justify-between transition-all"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-900 text-white text-[10px] font-bold">{cli.tier || '-'}</span>
-                      <span className="font-bold text-sm text-slate-900">{cli.display_name}</span>
-                      {isOverdue && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold flex items-center gap-0.5">
-                          <AlertCircle className="w-3 h-3" /> 逾期定聯
-                        </span>
-                      )}
+          <div className="space-y-3">
+            {hpProjects.length === 0 ? (
+              <div className="bg-white rounded-3xl p-6 text-center text-xs text-slate-400 border border-slate-200">
+                目前無 HY.Pingu 案件，點擊右上角「新案件」建立。
+              </div>
+            ) : (
+              hpProjects.map((p) => {
+                const curIdx = getCurrentHpStageIndex(p);
+                const nextStage = HP_FUNNEL_STAGES[curIdx + 1] || null;
+                const cli = hpClientMap[p.client_id] || {};
+                const displayName = cli.business_name || p.client_id || '未命名客戶';
+                const displayArea = cli.area || '北投';
+                return (
+                  <div
+                    key={p.id}
+                    className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-sm space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold">
+                            {displayArea}
+                          </span>
+                          <span className="font-bold text-sm text-slate-900">{displayName}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {p.packages || '未指定方案'}・報價 {formatNtd(p.quote_amount)}
+                          {p.won_date ? `・成交日 ${p.won_date}` : ''}
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 rounded-full bg-slate-900 text-white text-[11px] font-bold shrink-0">
+                        {HP_FUNNEL_STAGES[curIdx]?.label || '詢問'}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-1">
-                      需求：{cli.kyc_n_tag || '待盤點'}｜下次定聯：{cli.next_contact_date || '未排'}
+
+                    {/* 7 階段進度條 */}
+                    <div className="grid grid-cols-7 gap-1">
+                      {HP_FUNNEL_STAGES.map((st, idx) => {
+                        const done = idx <= curIdx;
+                        return (
+                          <button
+                            key={st.key}
+                            type="button"
+                            onClick={() => handleAdvanceHpStage(p, st)}
+                            title={`標記為「${st.label}」`}
+                            className={`py-1.5 rounded-lg text-[10px] font-bold transition-colors ${
+                              done
+                                ? 'bg-orange-500 text-white'
+                                : 'bg-slate-100 text-slate-400 hover:bg-orange-100 hover:text-orange-700'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        );
+                      })}
                     </div>
+
+                    {nextStage ? (
+                      <button
+                        type="button"
+                        onClick={() => handleAdvanceHpStage(p, nextStage)}
+                        className="w-full py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-xs font-bold"
+                      >
+                        推進至下一階段：{nextStage.label}
+                        {nextStage.key === 'won' ? '（收到訂金或簽約記 won_date）' : ''}
+                      </button>
+                    ) : (
+                      <div className="text-xs text-emerald-700 font-bold flex items-center justify-center gap-1 py-1">
+                        <CheckCircle2 className="w-4 h-4" />
+                        已完成交付
+                      </div>
+                    )}
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                </button>
-              );
-            })}
+                );
+              })
+            )}
           </div>
-        </>
-      ) : (
-        /* HY.Pingu 六階段漏斗視圖 */
-        <>
-          <section className="bg-gradient-to-br from-orange-600 to-amber-600 text-white rounded-3xl p-4 shadow-md">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <div className="text-[11px] text-orange-100">HY.Pingu 行銷接案六階段漏斗</div>
-                <h2 className="font-bold text-base">詢問 → 診斷 → 提案 → 報價 → 成交 → 交付</h2>
+        </div>
+      )}
+
+      {/* 南山 4 欄分級新增／編輯彈窗 */}
+      {showClientModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+          <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-slate-900">
+                  {editingClientId ? '編輯南山客戶分級' : '新增南山準客戶名單'}
+                </h3>
+                <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-xs font-extrabold">
+                  預覽：{previewTier}
+                </span>
               </div>
               <button
                 type="button"
-                onClick={() => setShowAddHp((v) => !v)}
-                className="px-3 py-1.5 rounded-xl bg-white text-orange-700 text-xs font-bold flex items-center gap-1"
+                onClick={() => setShowClientModal(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500"
               >
-                <Plus className="w-3.5 h-3.5" /> 新案
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-6 gap-1 text-center">
-              {HP_FUNNEL_STAGES.map((st, idx) => {
-                const cnt = activeHpProjects.filter((p) => getProjectStageIndex(p) === idx).length;
-                return (
-                  <div key={st.key} className="bg-black/15 rounded-xl py-2 px-1">
-                    <div className="text-base font-black">{cnt}</div>
-                    <div className="text-[10px] text-orange-100">{st.label}</div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
 
-          {showAddHp && (
-            <form onSubmit={handleSaveHp} className="bg-white border border-slate-200 rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-800">新增 HY.Pingu 商案（ID 前綴 HP-）</div>
-              <div className="grid grid-cols-2 gap-2">
-                <input type="text" value={hpBizName} onChange={(e) => setHpBizName(e.target.value)} placeholder="店家／品牌名稱*" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-                <input type="text" value={hpContact} onChange={(e) => setHpContact(e.target.value)} placeholder="聯絡人" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
+            <form onSubmit={handleSaveClient} className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">姓名 *</label>
+                  <input
+                    type="text"
+                    required
+                    value={cliName}
+                    onChange={(e) => setCliName(e.target.value)}
+                    placeholder="真實姓名"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">暱稱／稱呼</label>
+                  <input
+                    type="text"
+                    value={cliNickname}
+                    onChange={(e) => setCliNickname(e.target.value)}
+                    placeholder="如：大學室友"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                  />
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <select value={hpArea} onChange={(e) => setHpArea(e.target.value)} className="px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white">
-                  {HP_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
-                </select>
-                <select value={hpChannel} onChange={(e) => setHpChannel(e.target.value)} className="px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white">
-                  <option value="線下">線下開發</option>
-                  <option value="線上">線上開發</option>
-                </select>
-                <input type="number" value={hpQuote} onChange={(e) => setHpQuote(e.target.value)} placeholder="報價金額" className="px-3 py-2 rounded-xl border border-slate-200 text-xs" />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {HP_PACKAGES.map((pkg) => (
-                  <button
-                    key={pkg}
-                    type="button"
-                    onClick={() => toggleHpPkg(pkg)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                      hpSelectedPkgs.includes(pkg) ? 'bg-orange-600 text-white border-orange-600' : 'bg-slate-50 text-slate-600 border-slate-200'
-                    }`}
-                  >
-                    {pkg}
-                  </button>
-                ))}
-              </div>
-              <button type="submit" className="w-full py-2 rounded-xl bg-orange-600 text-white text-xs font-bold">
-                建立接案漏斗卡
-              </button>
-            </form>
-          )}
 
-          <div className="space-y-2.5">
-            {activeHpProjects.map((prj) => {
-              const cli = hpClientMap[prj.client_id] || {};
-              const stageIdx = getProjectStageIndex(prj);
-              const stage = HP_FUNNEL_STAGES[stageIdx];
-              const nextStage = HP_FUNNEL_STAGES[stageIdx + 1];
-              return (
-                <div key={prj.id} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm space-y-2">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <Building2 className="w-4 h-4 text-orange-600" />
-                        <span className="font-bold text-sm text-slate-900">{cli.business_name || prj.client_id}</span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">{cli.area || '其他'}</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
-                        方案：{prj.packages || '-'}｜報價：{formatNtd(prj.quote_amount)}
-                      </div>
-                    </div>
-                    <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 text-[11px] font-bold">
-                      {stage.label}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between pt-1 border-t border-slate-100">
-                    <span className="text-[11px] text-slate-400">
-                      免費更新次數：{prj.updates_used || 0}/4{prj.due_date ? `｜預計交付：${prj.due_date}` : ''}
-                    </span>
-                    {nextStage && (
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">聯絡電話</label>
+                <input
+                  type="tel"
+                  value={cliPhone}
+                  onChange={(e) => setCliPhone(e.target.value)}
+                  placeholder="09xx-xxx-xxx"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm"
+                />
+              </div>
+
+              {/* 欄位 1：準客戶 2×2 信任四格（新增必選） */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  1. 準客戶關係四格 (trust_code) *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {NS_TRUST_GRID.map((g) => (
+                    <button
+                      key={g.code}
+                      type="button"
+                      onClick={() => setTrustCode(g.code)}
+                      className={`p-2.5 rounded-2xl border text-left transition-all ${
+                        trustCode === g.code
+                          ? 'border-indigo-600 bg-indigo-50 ring-1 ring-indigo-600'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="text-xs font-bold text-slate-900">{g.title}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5 leading-snug">{g.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 欄位 2：已成交客戶等級（核保發單後選，無 A1/A2/B1/B2） */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  2. 已成交客戶等級 (customer_grade，第一件核保發單後選)
+                </label>
+                <select
+                  value={customerGrade}
+                  onChange={(e) => setCustomerGrade(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                >
+                  {NS_CUSTOMER_GRADES.map((g) => (
+                    <option key={g.code} value={g.code}>{g.label}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 欄位 3：一年內再購開關（僅 A / B 顯示，自動組合為 A1/A2/B1/B2） */}
+              {(customerGrade === 'A' || customerGrade === 'B') && (
+                <div className="space-y-1.5 bg-sky-50/70 border border-sky-200 rounded-2xl p-3">
+                  <label className="block text-xs font-bold text-sky-900">
+                    3. {customerGrade} 級客戶一年內再購狀態 (repurchase_1y)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {NS_REPURCHASE_OPTIONS.map((opt) => (
                       <button
+                        key={opt.code}
                         type="button"
-                        onClick={() => onAdvanceHpStage(prj, nextStage.dateField)}
-                        className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold flex items-center gap-1"
+                        onClick={() => setRepurchase1y(opt.code)}
+                        className={`py-2 px-1.5 rounded-xl text-[11px] font-bold border transition-colors ${
+                          repurchase1y === opt.code
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
                       >
-                        推進至{nextStage.label} <ArrowRight className="w-3 h-3" />
+                        {opt.code === 'yes' ? '是 (→1)' : opt.code === 'no' ? '否 (→2)' : '未滿一年'}
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
-              );
-            })}
+              )}
+
+              {/* 欄位 4：增員評估開關（獨立與等級並存） */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-bold text-slate-700">
+                  4. 增員評估狀態 (recruit_status，可與客戶等級並存)
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {NS_RECRUIT_STATUS_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      onClick={() => setRecruitStatus(opt.code)}
+                      className={`py-2 px-1.5 rounded-xl text-[11px] font-bold border transition-colors ${
+                        recruitStatus === opt.code
+                          ? 'bg-purple-600 text-white border-purple-600'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">KYC／偏好備註</label>
+                <textarea
+                  rows={2}
+                  value={cliNotes}
+                  onChange={(e) => setCliNotes(e.target.value)}
+                  placeholder="家庭狀況、保障缺口或約訪切入點…"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-3 rounded-2xl bg-slate-900 hover:bg-indigo-600 text-white text-sm font-bold transition-colors"
+              >
+                儲存名單（組合代號：{previewTier}）
+              </button>
+            </form>
           </div>
-        </>
+        </div>
       )}
     </div>
   );

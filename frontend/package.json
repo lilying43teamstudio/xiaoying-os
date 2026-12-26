@@ -1,7 +1,7 @@
 {
   "name": "xiaoying-os-v2-2",
   "private": true,
-  "version": "2.2.0",
+  "version": "2.3.3",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -1,29 +1,29 @@
 import React, { useState } from 'react';
-import { X, Cloud, RefreshCw, ShieldCheck, RotateCcw } from 'lucide-react';
-import { isCloudConfigured } from '../lib/api.js';
+import { X, Cloud, RefreshCw, ShieldCheck, LogOut, Smartphone, AlertTriangle, Trash2 } from 'lucide-react';
 
+/**
+ * v2.3.1 設定彈窗：
+ * - 顯示雲端連線／離線暫存狀態
+ * - 顯示 4xx 永久失敗之「待處理清單」（MF-4），避免靜默遺失或卡死佇列
+ * - 支援「登出此裝置」與「登出所有裝置 (SESSION_EPOCH + 1)」
+ */
 export default function SettingsModal({
   open,
   onClose,
-  settings,
-  onSaveSettings,
+  isDemo,
+  offlineMode,
   configMap,
+  failedQueue = [],
+  onClearFailedQueue,
   onUpdateConfig,
   onSyncNow,
-  onResetDemo,
+  onLogout,
+  onLogoutAll,
   syncing
 }) {
-  const [gasUrl, setGasUrl] = useState(settings.gasUrl || '');
-  const [apiToken, setApiToken] = useState(settings.apiToken || '');
-  const cloudOn = isCloudConfigured(settings);
+  const [confirmingAll, setConfirmingAll] = useState(false);
 
   if (!open) return null;
-
-  const handleSave = (e) => {
-    e.preventDefault();
-    onSaveSettings({ gasUrl: gasUrl.trim(), apiToken: apiToken.trim() });
-    onClose();
-  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
@@ -31,7 +31,7 @@ export default function SettingsModal({
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5 text-indigo-600" />
-            <h2 className="font-bold text-slate-900">系統設定與雲端同步</h2>
+            <h2 className="font-bold text-slate-900">系統設定與跨裝置安全</h2>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500">
             <X className="w-5 h-5" />
@@ -40,17 +40,29 @@ export default function SettingsModal({
 
         <div className="p-5 space-y-5 overflow-y-auto">
           <div className={`p-3.5 rounded-2xl text-xs flex items-center justify-between ${
-            cloudOn ? 'bg-emerald-50 text-emerald-900 border border-emerald-200' : 'bg-amber-50 text-amber-900 border border-amber-200'
+            isDemo
+              ? 'bg-amber-50 text-amber-900 border border-amber-200'
+              : offlineMode
+                ? 'bg-rose-50 text-rose-900 border border-rose-200'
+                : 'bg-emerald-50 text-emerald-900 border border-emerald-200'
           }`}>
             <div>
-              <div className="font-bold">{cloudOn ? '✅ 已連線至 GAS 正式雲端試算表' : '🧪 目前為「本機試用模式」'}</div>
+              <div className="font-bold">
+                {isDemo
+                  ? '🧪 目前位於 /demo 離線預覽路徑'
+                  : offlineMode
+                    ? '⚠️ 後端暫時無法連線（離線暫存模式）'
+                    : '✅ 已透過 Vercel 安全代理連線雲端'}
+              </div>
               <div className="mt-0.5 opacity-80">
-                {cloudOn
-                  ? '所有變更會透過樂觀更新＋text/plain POST 同步至 hongyingaiteam@gmail.com'
-                  : '尚未填入 GAS Web App URL 與 Token，所有操作暫存於瀏覽器本機'}
+                {isDemo
+                  ? '本路徑不呼叫真實 /api，資料僅供介面展示'
+                  : offlineMode
+                    ? '所有操作安全寫入本機佇列，恢復連線後將自動補送'
+                    : 'GAS 網址與 Token 存放於伺服器環境變數，跨手機／電腦自動同步'}
               </div>
             </div>
-            {cloudOn && (
+            {!isDemo && (
               <button
                 type="button"
                 onClick={onSyncNow}
@@ -63,36 +75,34 @@ export default function SettingsModal({
             )}
           </div>
 
-          <form onSubmit={handleSave} className="space-y-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">GAS Web App URL</label>
-              <input
-                type="url"
-                value={gasUrl}
-                onChange={(e) => setGasUrl(e.target.value)}
-                placeholder="https://script.google.com/macros/s/.../exec"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
+          {/* MF-4：4xx 永久錯誤待處理清單 */}
+          {failedQueue.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600" />
+                  待處理同步異常 ({failedQueue.length} 筆)
+                </div>
+                <button
+                  type="button"
+                  onClick={onClearFailedQueue}
+                  className="text-[11px] font-semibold text-amber-800 hover:underline flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" /> 清除紀錄
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                {failedQueue.map((item, i) => (
+                  <div key={item.mutation_id || i} className="text-[11px] bg-white rounded-xl p-2 border border-amber-100 text-slate-700">
+                    <div className="font-bold text-slate-900">{item.action}</div>
+                    <div className="text-rose-700">{item.error?.message || item.error?.code || '格式驗證失敗'}</div>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">專屬 API Token（執行 setupAllSpreadsheets 取得）</label>
-              <input
-                type="password"
-                value={apiToken}
-                onChange={(e) => setApiToken(e.target.value)}
-                placeholder="xyos_..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm transition-colors"
-            >
-              儲存並切換連線狀態
-            </button>
-          </form>
+          )}
 
-          <div className="border-t border-slate-100 pt-4 space-y-3">
+          <div className="space-y-3">
             <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">營運規則開關 (system_config)</h3>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -125,18 +135,54 @@ export default function SettingsModal({
             </div>
           </div>
 
-          {!cloudOn && (
-            <button
-              type="button"
-              onClick={() => {
-                onResetDemo();
-                onClose();
-              }}
-              className="w-full py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium flex items-center justify-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              重設本機試用範例資料
-            </button>
+          {!isDemo && (
+            <div className="border-t border-slate-100 pt-4 space-y-2.5">
+              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">裝置與會話管理</h3>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="w-full py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                登出目前這台裝置
+              </button>
+
+              {!confirmingAll ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmingAll(true)}
+                  className="w-full py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  登出所有裝置（立即作廢全部 Cookie）
+                </button>
+              ) : (
+                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 space-y-2">
+                  <p className="text-xs text-rose-900 font-semibold">
+                    確定要將手機與電腦全部強制登出嗎？（SESSION_EPOCH 將遞增 +1）
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingAll(false)}
+                      className="py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmingAll(false);
+                        onLogoutAll();
+                      }}
+                      className="py-2 rounded-xl bg-rose-600 text-white text-xs font-bold"
+                    >
+                      確認全部登出
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>

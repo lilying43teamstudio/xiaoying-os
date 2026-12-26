@@ -1,25 +1,39 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   CheckCircle2, Circle, Sparkles, PhoneCall, UserPlus, Megaphone,
-  Calendar as CalendarIcon, Plus, Play, Pause, RotateCcw, Sun
+  Calendar as CalendarIcon, Plus, Play, Pause, RotateCcw, Sun,
+  Zap, BellRing, Target, Phone
 } from 'lucide-react';
-import { CALENDAR_CATEGORIES, computeSleepMinutes, safeJson } from '../lib/scoring.js';
+import {
+  CALENDAR_CATEGORIES,
+  computeSleepMinutes,
+  computeCompositeTier,
+  addDays,
+  formatNtd,
+  safeJson
+} from '../lib/scoring.js';
 
 /**
- * 首頁（今日）：
- * 1. 狀態切換主卡：未打卡（6 次點擊內完成晨間打卡）→ 打卡後（今日 1–3 項首發任務）→ 達標（無罪娛樂解鎖＋倒數）
- * 2. 三顆快打 +1（約訪 +1 / 新準 +1 / HY.Pingu 對外 +1）；面談以上引導至業務頁客戶抽屜
- * 3. 動態 Google 行事曆（08:00–22:00 結構＋9 類顏色，含石墨灰開會上課）
+ * 首頁（今日）v2.3.1：
+ * 1. 狀態切換主卡（晨間打卡 → 首發任務 → 無罪娛樂解鎖）
+ * 2. 防冷掉雷達（實戰加分 #2：>7 天未聯 a/b 準客戶與重點保戶 + 3 天內到期 HY.Pingu）
+ * 3. 差一步就得分（實戰加分 #5：已送建議書待促約 + 已報價待追 + 卡超 3 天任務）
+ * 4. 三顆快打 +1（約訪 +1 / 新準 +1 / HY.Pingu +1，MF-1 統一送 hp_action）
+ * 5. 3 秒外勤快記（實戰加分 #1：快選最近互動客戶直接寫入 recordNsActivity）
+ * 6. 動態 Google 行事曆（08:00–22:00）
  */
 export default function TodayPage({
   todayStr,
   todayLog,
+  tables,
   nsMetrics,
   hpTodayActions,
   calendarEvents,
   mode,
   onSaveDailyLog,
   onQuickPlusOne,
+  onQuickClientActivity,
+  onSelectClient,
   onAddCalendarEvent
 }) {
   const hasCheckin = Boolean(todayLog && todayLog.wake_time && Number(todayLog.morning_energy) >= 1);
@@ -27,24 +41,33 @@ export default function TodayPage({
   const routine = safeJson(todayLog?.routine_json, []);
   const isUnlocked = Boolean(todayLog?.unlocked);
 
-  // 晨間打卡快速表單（6 次點擊內完成）
   const [sleepTime, setSleepTime] = useState(todayLog?.sleep_time || '23:30');
   const [wakeTime, setWakeTime] = useState(todayLog?.wake_time || '07:00');
   const [energy, setEnergy] = useState(Number(todayLog?.morning_energy) || 4);
-
-  // 新增首發任務
   const [newTaskText, setNewTaskText] = useState('');
 
-  // 無罪娛樂 45–60 分鐘倒數計時器
   const [timerSec, setTimerSec] = useState(60 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // 行事曆快速新增
   const [showCalForm, setShowCalForm] = useState(false);
   const [calTitle, setCalTitle] = useState('');
   const [calStart, setCalStart] = useState('10:00');
   const [calEnd, setCalEnd] = useState('11:00');
   const [calCat, setCalCat] = useState('meeting_class');
+
+  // 實戰加分 #1：3 秒外勤快記選擇之客戶 ID 與防連點鎖（MF-D）
+  const [quickClientId, setQuickClientId] = useState('');
+  const [quickBusy, setQuickBusy] = useState(false);
+
+  const handleQuickRecord = async (payload) => {
+    if (quickBusy || !onQuickClientActivity) return;
+    setQuickBusy(true);
+    try {
+      await onQuickClientActivity(payload);
+    } finally {
+      setQuickBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!timerRunning) return undefined;
@@ -53,6 +76,140 @@ export default function TodayPage({
     }, 1000);
     return () => clearInterval(id);
   }, [timerRunning]);
+
+  const nsClients = useMemo(
+    () => (tables?.ns_clients || []).filter((c) => !c.is_deleted),
+    [tables?.ns_clients]
+  );
+  const nsClientMap = useMemo(
+    () => Object.fromEntries(nsClients.map((c) => [c.id, c])),
+    [nsClients]
+  );
+  const hpClientMap = useMemo(
+    () => Object.fromEntries(((tables?.hp_clients || []).filter((c) => !c.is_deleted)).map((c) => [c.id, c])),
+    [tables?.hp_clients]
+  );
+
+  // 最近互動過的前 5 位南山客戶（供「3 秒外勤快記」單鍵挑選）
+  const recentClients = useMemo(() => {
+    const acts = (tables?.ns_activities || []).filter((a) => !a.is_deleted && a.client_id);
+    const seen = new Set();
+    const ordered = [];
+    for (let i = acts.length - 1; i >= 0; i -= 1) {
+      const cid = acts[i].client_id;
+      if (!seen.has(cid) && nsClientMap[cid]) {
+        seen.add(cid);
+        ordered.push(nsClientMap[cid]);
+      }
+      if (ordered.length >= 5) break;
+    }
+    if (ordered.length < 5) {
+      nsClients.forEach((c) => {
+        if (!seen.has(c.id) && ordered.length < 5) {
+          seen.add(c.id);
+          ordered.push(c);
+        }
+      });
+    }
+    return ordered;
+  }, [tables?.ns_activities, nsClients, nsClientMap]);
+
+  const activeQuickClientId = quickClientId || (recentClients[0]?.id || '');
+
+  // 實戰加分 #2：防冷掉雷達（超過 7 天未聯絡之 a/b 準客戶與 A/B 重點保戶 + 3 天內到期 HY.Pingu）
+  const radarItems = useMemo(() => {
+    const sevenDaysAgo = addDays(todayStr, -7);
+    const threeDaysLater = addDays(todayStr, 3);
+
+    const coldClients = nsClients
+      .filter((c) => {
+        if (c.dnc_flag) return false;
+        const isPriority = ['a', 'b'].includes(String(c.trust_code || '')) || ['A', 'B'].includes(String(c.customer_grade || ''));
+        if (!isPriority) return false;
+        return !c.last_contact_date || String(c.last_contact_date) <= sevenDaysAgo;
+      })
+      .slice(0, 5);
+
+    const threeDaysAgo = addDays(todayStr, -3);
+    const dueHp = (tables?.hp_projects || [])
+      .filter((p) => {
+        if (p.is_deleted || p.delivered_date || p.lost_date) return false;
+        const dueSoon = Boolean(p.due_date && String(p.due_date) <= threeDaysLater);
+        const lastTouch = String(p.last_contact_date || p.updated_at || p.quote_date || p.created_at || '').slice(0, 10);
+        const stalled = Boolean(lastTouch && lastTouch <= threeDaysAgo);
+        return dueSoon || stalled;
+      })
+      .map((p) => {
+        const dueSoon = Boolean(p.due_date && String(p.due_date) <= threeDaysLater);
+        const lastTouch = String(p.last_contact_date || p.updated_at || p.quote_date || p.created_at || '').slice(0, 10);
+        return {
+          ...p,
+          _radarReason: dueSoon ? `交付截止日：${p.due_date}（3 天內到期）` : `已停滯超過 3 天（最後更新 ${lastTouch}）`
+        };
+      })
+      .slice(0, 3);
+
+    return { coldClients, dueHp };
+  }, [nsClients, tables?.hp_projects, todayStr]);
+
+  // 實戰加分 #5：差一步就得分（專治 70% 卡關）
+  const almostThere = useMemo(() => {
+    const nsPendingClose = (tables?.ns_cases || [])
+      .filter((cs) => !cs.is_deleted && !cs.application_date && !cs.issue_date && !cs.cancel_date && (cs.proposal_date || cs.status === '建議書中'))
+      .slice(0, 4);
+
+    const hpPendingWon = (tables?.hp_projects || [])
+      .filter((p) => !p.is_deleted && p.quote_date && !p.won_date && !p.lost_date && !p.delivered_date)
+      .slice(0, 4);
+
+    const threeDaysAgo = addDays(todayStr, -3);
+    const stalledTasks = [];
+    const seenLabels = new Set();
+    (tables?.daily_log || [])
+      .filter((d) => !d.is_deleted && d.date && d.date <= threeDaysAgo)
+      .slice(-10)
+      .forEach((d) => {
+        safeJson(d.key_tasks_json, []).forEach((t) => {
+          if (t && !t.done && t.label && !seenLabels.has(t.label)) {
+            seenLabels.add(t.label);
+            stalledTasks.push({ date: d.date, label: t.label });
+          }
+        });
+      });
+
+    return { nsPendingClose, hpPendingWon, stalledTasks: stalledTasks.slice(0, 3) };
+  }, [tables?.ns_cases, tables?.hp_projects, tables?.daily_log, todayStr]);
+
+  const nudgeHint = useMemo(() => {
+    const dayTargetPts = mode === '衝刺' ? 20 : 12;
+    const dayPts = Number(nsMetrics?.daySalesPts || 0);
+    const salesRatio = Math.min(1, dayPts / dayTargetPts);
+    const doneTasks = keyTasks.filter((t) => t.done).length;
+    const totalTasks = keyTasks.length;
+    const pct = totalTasks > 0
+      ? Math.round((salesRatio * 0.6 + (doneTasks / totalTasks) * 0.4) * 100)
+      : Math.round(salesRatio * 100);
+    if (pct < 70 || pct >= 100) return null;
+    if (dayPts < dayTargetPts) {
+      const gap = dayTargetPts - dayPts;
+      return {
+        pct,
+        text: `今日達成率 ${pct}%！再補 ${gap} 分南山活動（約訪 +1／面談 +2／建議書 +5）就達標`
+      };
+    }
+    const undone = totalTasks - doneTasks;
+    return {
+      pct,
+      text: `今日達成率 ${pct}%！再勾完 ${undone} 項關鍵任務就 100% 達標`
+    };
+  }, [mode, nsMetrics?.daySalesPts, keyTasks]);
+
+  const hasRadar = radarItems.coldClients.length > 0 || radarItems.dueHp.length > 0;
+  const hasAlmostThere =
+    Boolean(nudgeHint) ||
+    almostThere.nsPendingClose.length > 0 ||
+    almostThere.hpPendingWon.length > 0 ||
+    almostThere.stalledTasks.length > 0;
 
   const handleMorningCheckin = () => {
     onSaveDailyLog({
@@ -186,32 +343,12 @@ export default function TodayPage({
               <div className="font-mono text-3xl font-black tracking-wider">{mm}:{ss}</div>
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setTimerSec(45 * 60)}
-                className="px-2.5 py-1.5 rounded-xl bg-white/15 text-xs font-semibold"
-              >
-                45m
-              </button>
-              <button
-                type="button"
-                onClick={() => setTimerSec(60 * 60)}
-                className="px-2.5 py-1.5 rounded-xl bg-white/15 text-xs font-semibold"
-              >
-                60m
-              </button>
-              <button
-                type="button"
-                onClick={() => setTimerRunning((r) => !r)}
-                className="p-2.5 rounded-xl bg-white text-emerald-800"
-              >
+              <button type="button" onClick={() => setTimerSec(45 * 60)} className="px-2.5 py-1.5 rounded-xl bg-white/15 text-xs font-semibold">45m</button>
+              <button type="button" onClick={() => setTimerSec(60 * 60)} className="px-2.5 py-1.5 rounded-xl bg-white/15 text-xs font-semibold">60m</button>
+              <button type="button" onClick={() => setTimerRunning((r) => !r)} className="p-2.5 rounded-xl bg-white text-emerald-800">
                 {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => { setTimerRunning(false); setTimerSec(60 * 60); }}
-                className="p-2.5 rounded-xl bg-white/15 text-white"
-              >
+              <button type="button" onClick={() => { setTimerRunning(false); setTimerSec(60 * 60); }} className="p-2.5 rounded-xl bg-white/15 text-white">
                 <RotateCcw className="w-4 h-4" />
               </button>
             </div>
@@ -262,7 +399,89 @@ export default function TodayPage({
         </section>
       )}
 
-      {/* 三顆快打 +1（面談以上走客戶抽屜） */}
+      {/* 實戰加分 #2：防冷掉雷達 */}
+      {hasRadar && (
+        <section className="bg-amber-50/90 border border-amber-200 rounded-3xl p-4 space-y-2.5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-black text-amber-950 flex items-center gap-1.5">
+              <BellRing className="w-4 h-4 text-amber-600" />
+              防冷掉雷達（&gt;7 天未聯重點名單／3 天內到期案）
+            </h3>
+          </div>
+
+          <div className="space-y-1.5">
+            {radarItems.coldClients.map((c) => (
+              <div
+                key={c.id}
+                className="bg-white rounded-2xl px-3 py-2 border border-amber-100 flex items-center justify-between gap-2 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectClient && onSelectClient(c)}
+                  className="text-left min-w-0 flex-1"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-extrabold shrink-0">
+                      {computeCompositeTier(c)}
+                    </span>
+                    <span className="font-bold text-slate-900 truncate">{c.display_name}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">
+                    上次聯絡：{c.last_contact_date || '尚未記錄'}
+                  </div>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {c.phone && (
+                    <a
+                      href={`tel:${c.phone}`}
+                      className="p-2 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                      title="直接撥號"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    disabled={quickBusy}
+                    onClick={() =>
+                      handleQuickRecord({
+                        client_id: c.id,
+                        card: 'sales',
+                        step_code: 'appt',
+                        note: '防冷掉雷達｜打完 +1'
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold disabled:opacity-50"
+                  >
+                    打完 +1
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {radarItems.dueHp.map((p) => (
+              <div
+                key={p.id}
+                className="bg-white rounded-2xl px-3 py-2 border border-orange-200 flex items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-orange-900 truncate">
+                    HY.Pingu｜{hpClientMap[p.client_id]?.business_name || '未命名客戶'}
+                  </div>
+                  <div className="text-[10px] text-orange-700">
+                    {p._radarReason}
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-[10px] font-bold shrink-0">
+                  {p.packages || '專案'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 三顆快打 +1（MF-1：統一送 hp_action） */}
       <section className="grid grid-cols-3 gap-2.5">
         <button
           type="button"
@@ -292,7 +511,7 @@ export default function TodayPage({
 
         <button
           type="button"
-          onClick={() => onQuickPlusOne('hp_outreach')}
+          onClick={() => onQuickPlusOne('hp_action')}
           className="bg-white border border-slate-200 hover:border-orange-400 active:scale-95 transition-all rounded-2xl p-3 text-left shadow-sm"
         >
           <div className="flex items-center justify-between text-orange-600 mb-1.5">
@@ -303,6 +522,113 @@ export default function TodayPage({
           <div className="text-[10px] text-slate-500 mt-0.5">今日對外 {hpTodayActions} 次</div>
         </button>
       </section>
+
+      {/* 實戰加分 #1：3 秒外勤快記 */}
+      {recentClients.length > 0 && onQuickClientActivity && (
+        <section className="bg-white border border-slate-200 rounded-3xl p-4 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+              <Zap className="w-4 h-4 text-indigo-600" />
+              3 秒外勤快記（選客戶 → 一鍵入百分卡）
+            </h3>
+          </div>
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {recentClients.map((c) => {
+              const selected = activeQuickClientId === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setQuickClientId(c.id)}
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold shrink-0 border transition-colors ${
+                    selected
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'
+                  }`}
+                >
+                  {c.display_name} ({computeCompositeTier(c)})
+                </button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              { code: 'appt', label: '通話約訪', pts: '+1' },
+              { code: 'meeting', label: '外勤面談', pts: '+2' },
+              { code: 'new_prospect', label: '陌生接觸', pts: '+1' }
+            ].map((act) => (
+              <button
+                key={act.code}
+                type="button"
+                disabled={quickBusy}
+                onClick={() =>
+                  handleQuickRecord({
+                    client_id: activeQuickClientId,
+                    card: 'sales',
+                    step_code: act.code,
+                    note: `3秒外勤快記｜${act.label}`
+                  })
+                }
+                className="py-2 px-2 rounded-xl bg-indigo-50 hover:bg-indigo-600 hover:text-white text-indigo-900 text-xs font-bold transition-colors flex items-center justify-center gap-1 disabled:opacity-50"
+              >
+                <span>{act.label}</span>
+                <span className="text-[10px] opacity-75">{act.pts}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 實戰加分 #5：差一步就得分（專治 70% 卡關） */}
+      {hasAlmostThere && (
+        <section className="bg-white border border-indigo-200 rounded-3xl p-4 shadow-sm space-y-2.5">
+          <h3 className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+            <Target className="w-4 h-4 text-indigo-600" />
+            差一步就得分（臨門一腳清單）
+          </h3>
+          <div className="space-y-1.5 text-xs">
+            {nudgeHint && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 font-bold flex items-center justify-between gap-2">
+                <span>🎯 {nudgeHint.text}</span>
+                <span className="px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-900 text-[10px] font-black shrink-0">
+                  {nudgeHint.pct}%
+                </span>
+              </div>
+            )}
+            {almostThere.nsPendingClose.map((cs) => {
+              const cli = nsClientMap[cs.client_id];
+              return (
+                <div
+                  key={cs.id}
+                  onClick={() => cli && onSelectClient && onSelectClient(cli)}
+                  className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-100 flex items-center justify-between cursor-pointer"
+                >
+                  <div>
+                    <span className="font-bold text-indigo-900">南山待促約｜{cli?.display_name || '客戶'}</span>
+                    <div className="text-[10px] text-slate-500">{cs.product_line}・建議書 {cs.proposal_date || '已送出'}</div>
+                  </div>
+                  <span className="font-bold text-emerald-700 shrink-0">{formatNtd(cs.weighted_premium)}</span>
+                </div>
+              );
+            })}
+            {almostThere.hpPendingWon.map((p) => (
+              <div key={p.id} className="p-2.5 rounded-xl bg-orange-50/70 border border-orange-100 flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-orange-900">HY.Pingu 待追訂金｜{hpClientMap[p.client_id]?.business_name || '店家'}</span>
+                  <div className="text-[10px] text-slate-500">{p.packages || '方案'}・報價日 {p.quote_date}</div>
+                </div>
+                <span className="font-bold text-orange-700 shrink-0">{formatNtd(p.quote_amount)}</span>
+              </div>
+            ))}
+            {almostThere.stalledTasks.map((st, idx) => (
+              <div key={`${st.date}_${idx}`} className="p-2.5 rounded-xl bg-rose-50/70 border border-rose-100 flex items-center justify-between">
+                <span className="font-semibold text-rose-900 truncate">卡 &gt;3 天任務：{st.label}</span>
+                <span className="text-[10px] text-rose-600 shrink-0 ml-2">{st.date}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* 今日日常 Routine 精簡清單 */}
       {routine.length > 0 && (
@@ -371,7 +697,7 @@ export default function TodayPage({
             {todayEvents.map((ev) => {
               const cat = CALENDAR_CATEGORIES[ev.category] || CALENDAR_CATEGORIES.meeting_class;
               return (
-                <div key={ev.event_id} className="flex items-start gap-3 p-2.5 rounded-2xl bg-slate-50 border border-slate-100">
+                <div key={ev.event_id || ev.id} className="flex items-start gap-3 p-2.5 rounded-2xl bg-slate-50 border border-slate-100">
                   <div className="font-mono text-[11px] font-bold text-slate-600 pt-0.5 w-12 shrink-0">
                     {ev.start_hhmm}
                   </div>

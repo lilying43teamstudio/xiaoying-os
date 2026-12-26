@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xy-os-v2-2-shell';
+const CACHE_NAME = 'xy-os-v2-3-shell';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -19,8 +19,12 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET') return;
-  if (request.url.includes('script.google.com')) return;
+  const url = new URL(request.url);
+
+  // 所有 /api/* 與非 GET 請求一律走網路，絕不快取
+  if (request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+    return;
+  }
 
   event.respondWith(
     fetch(request)

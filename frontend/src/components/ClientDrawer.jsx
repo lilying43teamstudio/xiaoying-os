@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { X, Phone, Users, Plus, CheckCircle2, FileText } from 'lucide-react';
-import { NS_SALES_STEPS, NS_RECRUIT_STEPS, formatNtd } from '../lib/scoring.js';
+import { NS_SALES_STEPS, NS_RECRUIT_STEPS, computeCompositeTier, formatNtd } from '../lib/scoring.js';
 
 /**
  * 南山客戶抽屜（面談以上動作、保單案件加權保費、家族成員列表表單）
+ * 依 v2.3 規範：不提供核保一鍵入帳（未到帳不算收入，避免假金幣）
  */
 export default function ClientDrawer({
   client,
@@ -21,13 +22,11 @@ export default function ClientDrawer({
   const [accompanyType, setAccompanyType] = useState('');
   const [actNote, setActNote] = useState('');
 
-  // 家族成員表單（12/31 先以表單新增／檢視，1 月第一週接 SVG 視覺網）
   const [famRelation, setFamRelation] = useState('配偶');
   const [famLabel, setFamLabel] = useState('');
   const [famBirthYear, setFamBirthYear] = useState('');
   const [famIllnessTag, setFamIllnessTag] = useState('');
 
-  // 新增保單案件表單
   const [productLine, setProductLine] = useState('A&H');
   const [annualPrem, setAnnualPrem] = useState('');
   const [weightedPrem, setWeightedPrem] = useState('');
@@ -39,6 +38,7 @@ export default function ClientDrawer({
   const clientFamily = (familyMembers || []).filter((f) => f.client_id === client.id && !f.is_deleted);
   const clientActs = (activities || []).filter((a) => a.client_id === client.id && !a.is_deleted).slice(0, 8);
   const steps = cardType === 'recruit' ? NS_RECRUIT_STEPS : NS_SALES_STEPS;
+  const badge = computeCompositeTier(client);
 
   const handleStepClick = (step) => {
     onRecordActivity({
@@ -90,7 +90,7 @@ export default function ClientDrawer({
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-xs font-bold">{client.tier || '待分級'}</span>
+              <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 text-xs font-extrabold">{badge}</span>
               <h3 className="font-bold text-slate-900">{client.display_name}</h3>
             </div>
             <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3">
@@ -256,7 +256,7 @@ export default function ClientDrawer({
           {tab === 'family' && (
             <div className="space-y-3">
               <div className="text-[11px] text-slate-500 bg-indigo-50/70 border border-indigo-100 rounded-xl p-2.5">
-                僅記錄分類標籤（不存詳細病名），已預留完整欄位供 1 月第一週啟用 SVG 家庭關係網。
+                僅記錄分類標籤（不存詳細病名），已預留完整欄位供後續啟用 SVG 家庭關係網。
               </div>
               {clientFamily.map((f) => (
                 <div key={f.id} className="p-3 rounded-2xl border border-slate-200 bg-slate-50 text-xs flex items-center justify-between">
