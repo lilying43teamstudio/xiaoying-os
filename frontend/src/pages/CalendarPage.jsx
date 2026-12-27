@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, CheckSquare, Square, Plus, Coffee, Flame, Palmtree, X } from 'lucide-react';
 import XYRules from '../lib/rules.js';
 import { eventDates, eventTimeLabel } from '../lib/calendarSpan.js';
+import DailyWidgets from '../components/DailyWidgets.jsx';
 
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const BAR_STYLES = [
@@ -53,6 +54,8 @@ export default function CalendarPage({
   onUpsertTask,
   onSetDayMode,
   onCancelEvent,
+  dailyWidgets,
+  isDemo = false,
   onClaimReward
 }) {
   const [anchor, setAnchor] = useState(`${todayStr.slice(0, 7)}-01`);
@@ -136,6 +139,9 @@ export default function CalendarPage({
   return (
     <div className="space-y-3">
       {/* 頂部膠囊：今日達標進度＋純休息時段 */}
+      {/* v2.4.5 每日小卡：八字鵝提醒＋7–8 天氣象 */}
+      <DailyWidgets fortune={dailyWidgets?.fortune || null} weather={dailyWidgets?.weather || null} todayStr={todayStr} isDemo={isDemo} />
+
       <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-3 space-y-2" aria-label="今日達標進度">
         <div className="flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 font-bold text-slate-800">

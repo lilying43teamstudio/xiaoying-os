@@ -18,7 +18,28 @@ export function createDemoState() {
         { id: 'CFG-003', config_key: 'supervisor_name', config_value: '張育銓' },
         { id: 'CFG-004', config_key: 'holiday_ranges_json', config_value: '[]' },
         { id: 'CFG-005', config_key: 'calendar_id', config_value: '' },
-        { id: 'CFG-006', config_key: 'schema_version', config_value: '2.4' }
+        { id: 'CFG-006', config_key: 'schema_version', config_value: '2.4' },
+        // /demo 範例資料（畫面會標示「範例」；正式站沒資料時只顯示空狀態）
+        {
+          id: 'CFG-007',
+          config_key: 'daily_fortune_note',
+          config_value: JSON.stringify({ date: today, summary: '（範例）穩中求進，先把最重要的一件事做完', cautions: ['（範例）下午別臨時改約', '（範例）晚上早點休息'], source: '八字鵝' })
+        },
+        {
+          id: 'CFG-008',
+          config_key: 'weekly_weather_forecast',
+          config_value: JSON.stringify({
+            location: '台北北投（範例）',
+            headline_tip: '（範例）後天起降溫轉雨，記得帶傘加外套',
+            updated_at: `${today}T06:30:00+08:00`,
+            days: [0, 1, 2, 3, 4, 5, 6].map((i) => {
+              const d = addDays(today, i);
+              const wk = ['日', '一', '二', '三', '四', '五', '六'][new Date(`${d}T12:00:00Z`).getUTCDay()];
+              const rainy = i >= 2 && i <= 4;
+              return { date: d, weekday: wk, condition: rainy ? '陰有雨' : '多雲', temp_low: rainy ? 13 : 16, temp_high: rainy ? 17 : 22, rain_prob: rainy ? 70 : 20, alert: i === 2 ? '降溫' : rainy ? '帶傘' : '' };
+            })
+          })
+        }
       ],
       daily_log: [
         {

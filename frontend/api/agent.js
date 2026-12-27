@@ -10,8 +10,11 @@ export const ALLOWED_AGENT_ACTIONS = new Set([
   // 讀取
   'aiListPendingMistakes', 'aiListReadyDrills', 'aiListBriefs',
   // 模式
-  'aiSetDayMode'
+  'aiSetDayMode',
+  // v2.4.5 每日小卡（八字鵝提醒＋負責生活鵝氣象週報）；update_daily_widgets 是同一個動作的別名
+  'aiUpdateDailyWidgets', 'update_daily_widgets'
 ]);
+const ACTION_ALIASES = { update_daily_widgets: 'aiUpdateDailyWidgets' };
 const READ_AGENT_ACTIONS = new Set(['aiListPendingMistakes', 'aiListBriefs']);
 // aiListReadyDrills：mark_sent 省略或 false 是讀取；mark_sent: true 會把題目標成 sent，屬於寫入
 const isReadCall = (action, payload) => READ_AGENT_ACTIONS.has(action) || (action === 'aiListReadyDrills' && payload.mark_sent !== true);
@@ -20,7 +23,7 @@ const isReadCall = (action, payload) => READ_AGENT_ACTIONS.has(action) || (actio
  * 供 Grok Bot / iPhone 捷徑呼叫之專屬 Agent 端點：
  * - Authorization: Bearer <AGENT_TOKEN_GROK>（常數時間比對，actor 由 token 決定）
  *   選填 AGENT_TOKEN_GEMINI：設了之後 Gemini 用自己的 Token，actor 記為 gemini_agent
- * - 僅放行 ALLOWED_AGENT_ACTIONS（v2.4 共 13 個；aiListBriefs 為唯讀）
+ * - 僅放行 ALLOWED_AGENT_ACTIONS（v2.4 共 14 個動作；aiListBriefs 為唯讀；update_daily_widgets 為 aiUpdateDailyWidgets 的別名）
  * - 寫入動作的 mutation_id：body.mutation_id → body.request_id；沒帶就回 422，避免 AI 重送造成重複寫入
  *   （aiListReadyDrills 只有 mark_sent: true 時算寫入；同一個 mutation_id 重送會重播同一批題目）
  * - 支援純文字輸入：自動擷取第一個 '{' 到最後一個 '}' 解析為 JSON
@@ -76,7 +79,9 @@ export default async function handler(req, res) {
 
     const mutationId = String(parsed.mutation_id || parsed.request_id || payload.mutation_id || payload.request_id || '').slice(0, 120);
     // 讀取動作不需要 mutation_id；aiLogLearningSession 與 aiLogDailyMistakes 另有內容雜湊／source_session_id 冪等
-    const selfDeduped = action === 'aiLogLearningSession' || action === 'aiLogDailyMistakes';
+    action = ACTION_ALIASES[action] || action;
+    // 每日小卡是「整份覆寫」，重送結果相同，所以 mutation_id 可省略（帶了也照樣冪等）
+    const selfDeduped = action === 'aiLogLearningSession' || action === 'aiLogDailyMistakes' || action === 'aiUpdateDailyWidgets';
     const readCall = isReadCall(action, payload);
     if (!readCall && !selfDeduped && !mutationId) {
       return sendJson(res, 422, { ok: false, data: null, error: { code: 'VALIDATION_ERROR', message: '寫入動作必須帶 mutation_id（同一筆重送要用同一個值）', retryable: false } });

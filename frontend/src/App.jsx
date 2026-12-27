@@ -12,6 +12,7 @@ import BossPage from './pages/BossPage.jsx';
 import GrowthPage from './pages/GrowthPage.jsx';
 import IntelPage from './pages/IntelPage.jsx';
 import XYRules from './lib/rules.js';
+import { parseWidgetJson } from './components/DailyWidgets.jsx';
 import { createDemoState } from './lib/demoData.js';
 import { ulid } from './lib/ulid.js';
 import { ACTIONS } from './lib/contract.js';
@@ -194,7 +195,8 @@ export default function App() {
         persistState({
           rev: bootRes.data.rev ?? bootRes.rev ?? 0,
           tables: { ...EMPTY_STATE.tables, ...(bootRes.data.tables || {}) },
-          calendarEvents: bootRes.data.calendar_events || []
+          calendarEvents: bootRes.data.calendar_events || [],
+          dailyWidgets: bootRes.data.daily_widgets || null
         });
       }
       lastDeltaSyncRef.current = Date.now();
@@ -376,6 +378,12 @@ export default function App() {
     () => (state.tables[TABLES.NS_CLIENTS] || []).find((c) => c.id === selectedClientId) || null,
     [state.tables, selectedClientId]
   );
+
+  // --- v2.4.5 每日小卡：system_config 會隨 syncDelta 更新，所以直接從表解析；表裡沒有才用 bootstrap 給的 daily_widgets ---
+  const dailyWidgets = useMemo(() => ({
+    fortune: parseWidgetJson(configMap.daily_fortune_note) || state.dailyWidgets?.fortune || null,
+    weather: parseWidgetJson(configMap.weekly_weather_forecast) || state.dailyWidgets?.weather || null
+  }), [configMap, state.dailyWidgets]);
 
   // --- v2.4 計分總表與獎勵（前後端共用 rules.js） ---
   const scoreboard = useMemo(() => XYRules.computeScoreboard(state.tables, configMap, todayStr), [state.tables, configMap, todayStr]);
@@ -1052,6 +1060,8 @@ export default function App() {
             tables={state.tables}
             calendarEvents={state.calendarEvents}
             onCancelEvent={handleCancelCalendarEvent}
+            dailyWidgets={dailyWidgets}
+            isDemo={isDemo}
             scoreboard={scoreboard}
             rewards={rewards}
             onToggleTask={handleToggleTask}
