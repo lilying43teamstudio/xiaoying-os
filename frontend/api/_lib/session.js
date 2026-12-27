@@ -127,7 +127,14 @@ export function mapGasErrorToHttpStatus(code) {
       return 403;
     case 'CONFLICT':
     case 'NOT_ELIGIBLE':
+    case 'GRATITUDE_DAILY_LIMIT':
       return 409;
+    case 'PAYLOAD_TOO_LARGE':
+      return 413;
+    case 'NOT_FOUND':
+      return 404;
+    case 'HABIT_NOT_CARRIED':
+      return 422;
     case 'CALENDAR_NOT_CONFIGURED':
       return 422;
     case 'VALIDATION_ERROR':

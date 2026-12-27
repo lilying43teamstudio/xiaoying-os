@@ -28,6 +28,21 @@ export const ACTIONS = {
   UPSERT_CALENDAR_EVENT: 'upsertCalendarEvent',
   DELETE_CALENDAR_EVENT: 'deleteCalendarEvent',
   CANCEL_CALENDAR_EVENT: 'cancelCalendarEvent',
+  // v2.4.6 每日感恩五件事
+  LIST_GRATITUDE: 'listGratitude',
+  UPSERT_GRATITUDE: 'upsertGratitude',
+  DELETE_GRATITUDE: 'deleteGratitude',
+  GET_GRATITUDE_PHOTO: 'getGratitudePhoto',
+  // v2.4.7 每日任務表
+  GET_DAILY_TASKS: 'getDailyTasks',
+  ADD_DAILY_TASK: 'addDailyTask',
+  TOGGLE_DAILY_TASK: 'toggleDailyTask',
+  UPDATE_DAILY_TASK: 'updateDailyTask',
+  DELETE_DAILY_TASK: 'deleteDailyTask',
+  CARRY_OVER_TASK: 'carryOverTask',
+  PULL_YESTERDAY_TASKS: 'pullYesterdayTasks',
+  LIST_HABIT_TEMPLATES: 'listHabitTemplates',
+  SAVE_HABIT_TEMPLATE: 'saveHabitTemplate',
   UPDATE_CONFIG: 'updateConfig',
   UPDATE_AI_TICKET: 'updateAiTicket',
 

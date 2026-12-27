@@ -12,12 +12,17 @@ export const ALLOWED_AGENT_ACTIONS = new Set([
   // 模式
   'aiSetDayMode',
   // v2.4.5 每日小卡（八字鵝提醒＋負責生活鵝氣象週報）；update_daily_widgets 是同一個動作的別名
-  'aiUpdateDailyWidgets', 'update_daily_widgets'
+  'aiUpdateDailyWidgets', 'update_daily_widgets',
+  // v2.4.6 每日感恩：add_gratitude／list_gratitude 為別名
+  'aiAddGratitude', 'add_gratitude', 'aiListGratitude', 'list_gratitude',
+  // v2.4.7 每日任務表：教練／大腦企鵝派發（list_daily_tasks、add_daily_task、toggle_daily_task、carry_over_task 為別名）
+  'aiListDailyTasks', 'list_daily_tasks', 'aiAddDailyTask', 'add_daily_task',
+  'aiToggleDailyTask', 'toggle_daily_task', 'aiCarryOverTask', 'carry_over_task'
 ]);
-const ACTION_ALIASES = { update_daily_widgets: 'aiUpdateDailyWidgets' };
-const READ_AGENT_ACTIONS = new Set(['aiListPendingMistakes', 'aiListBriefs']);
+const ACTION_ALIASES = { update_daily_widgets: 'aiUpdateDailyWidgets', add_gratitude: 'aiAddGratitude', list_gratitude: 'aiListGratitude', list_daily_tasks: 'aiListDailyTasks', add_daily_task: 'aiAddDailyTask', toggle_daily_task: 'aiToggleDailyTask', carry_over_task: 'aiCarryOverTask' };
+const READ_AGENT_ACTIONS = new Set(['aiListPendingMistakes', 'aiListBriefs', 'aiListGratitude', 'aiListDailyTasks']);
 // aiListReadyDrills：mark_sent 省略或 false 是讀取；mark_sent: true 會把題目標成 sent，屬於寫入
-const isReadCall = (action, payload) => READ_AGENT_ACTIONS.has(action) || (action === 'aiListReadyDrills' && payload.mark_sent !== true);
+const isReadCall = (action, payload) => READ_AGENT_ACTIONS.has(ACTION_ALIASES[action] || action) || (action === 'aiListReadyDrills' && payload.mark_sent !== true);
 
 /**
  * 供 Grok Bot / iPhone 捷徑呼叫之專屬 Agent 端點：

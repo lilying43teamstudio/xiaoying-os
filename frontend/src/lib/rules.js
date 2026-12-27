@@ -618,6 +618,86 @@ var XYRules = (function () {
     };
   }
 
+  /**
+   * v2.4.6 每日感恩：連續天數（純鼓勵、不計分）
+   * 一天記滿 minPerDay（預設 3）件算「睡前感恩儀式完成」。
+   * 今天還沒完成時，從昨天往回算，讓連續天數在睡前之前不會歸零。
+   */
+  function gratitudeStreak(countsByDate, todayStr, minPerDay) {
+    var min = num(minPerDay) > 0 ? num(minPerDay) : 3;
+    var counts = countsByDate || {};
+    var todayDone = num(counts[todayStr]) >= min;
+    var d = todayDone ? todayStr : addDays(todayStr, -1);
+    var days = 0;
+    var through = '';
+    while (num(counts[d]) >= min && days < 3660) {
+      if (!through) through = d;
+      days += 1;
+      d = addDays(d, -1);
+    }
+    return { days: days, through: through, today_done: todayDone, today_count: num(counts[todayStr]), min_per_day: min };
+  }
+
+  /**
+   * v2.4.7 每日任務表：時段、分類、預設習慣與分組（前後端同一份；純生活管理、不計分）
+   */
+  var DAILY_TASK_SLOTS = [
+    { key: 'morning', label: '早上' },
+    { key: 'afternoon', label: '下午' },
+    { key: 'evening', label: '晚上' },
+    { key: 'bedtime', label: '睡前' },
+    { key: 'anytime', label: '隨時' }
+  ];
+  var DAILY_TASK_CATEGORIES = [
+    { key: 'nanshan', label: '南山人壽' },
+    { key: 'hypingu', label: 'HY.Pingu' },
+    { key: 'languages', label: '三語學習' },
+    { key: 'life', label: '生活習慣' },
+    { key: 'personal', label: '個人待辦' }
+  ];
+  var DAILY_TASK_SOURCES = { habit: '固定習慣', coach: '教練派發', manual: '臨時待辦' };
+  var DEFAULT_HABIT_TEMPLATES = [
+    { template_id: 'HBT-WATER', title: '喝水達標（2000ml）', time_slot: 'anytime', category: 'life', sort_order: 10 },
+    { template_id: 'HBT-LANG', title: '三語微練習（英／日／韓）', time_slot: 'evening', category: 'languages', sort_order: 20 },
+    { template_id: 'HBT-GRATITUDE', title: '睡前感恩 3–5 件事', time_slot: 'bedtime', category: 'life', sort_order: 30 },
+    { template_id: 'HBT-SLEEP', title: '00:00 前準備就寢', time_slot: 'bedtime', category: 'life', sort_order: 40 }
+  ];
+  var DAILY_TASK_CARRY_DAYS = 3;
+  function isDailySlot(k) { return DAILY_TASK_SLOTS.some(function (s) { return s.key === k; }); }
+  function isDailyCategory(k) { return DAILY_TASK_CATEGORIES.some(function (s) { return s.key === k; }); }
+  /** 依視角（time_slot | category）分組；固定順序、空組保留 count 0。組內：未完成在前 → 固定習慣 → 教練 → 臨時 → 建立時間 */
+  function groupDailyTasks(tasks, view) {
+    var defs = view === 'category' ? DAILY_TASK_CATEGORIES : DAILY_TASK_SLOTS;
+    var field = view === 'category' ? 'category' : 'time_slot';
+    var fallback = view === 'category' ? 'personal' : 'anytime';
+    var srcOrder = { habit: 0, coach: 1, manual: 2 };
+    var groups = defs.map(function (d) { return { key: d.key, label: d.label, items: [], done: 0 }; });
+    (tasks || []).forEach(function (t) {
+      var k = t[field];
+      var g = groups.filter(function (x) { return x.key === k; })[0] || groups.filter(function (x) { return x.key === fallback; })[0];
+      g.items.push(t);
+      if (t.status === 'done') g.done += 1;
+    });
+    groups.forEach(function (g) {
+      g.items.sort(function (a, b) {
+        var da = a.status === 'done' ? 1 : 0; var db = b.status === 'done' ? 1 : 0;
+        if (da !== db) return da - db;
+        var sa = srcOrder[a.source] === undefined ? 3 : srcOrder[a.source];
+        var sb = srcOrder[b.source] === undefined ? 3 : srcOrder[b.source];
+        if (sa !== sb) return sa - sb;
+        if (num(a.sort_order) !== num(b.sort_order)) return num(a.sort_order) - num(b.sort_order);
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      });
+    });
+    return groups;
+  }
+  function dailyTaskProgress(tasks) {
+    var list = tasks || [];
+    var done = list.filter(function (t) { return t.status === 'done'; }).length;
+    var total = list.length;
+    return { done: done, total: total, pct: total ? Math.round((done / total) * 100) : 0 };
+  }
+
   return {
     NS_SALES_STEPS: NS_SALES_STEPS,
     NS_RECRUIT_STEPS: NS_RECRUIT_STEPS,
@@ -643,7 +723,17 @@ var XYRules = (function () {
     monthRange: monthRange,
     eachDate: eachDate,
     isWorkday: isWorkday,
-    isDateStr: isDateStr
+    isDateStr: isDateStr,
+    gratitudeStreak: gratitudeStreak,
+    DAILY_TASK_SLOTS: DAILY_TASK_SLOTS,
+    DAILY_TASK_CATEGORIES: DAILY_TASK_CATEGORIES,
+    DAILY_TASK_SOURCES: DAILY_TASK_SOURCES,
+    DEFAULT_HABIT_TEMPLATES: DEFAULT_HABIT_TEMPLATES,
+    DAILY_TASK_CARRY_DAYS: DAILY_TASK_CARRY_DAYS,
+    isDailySlot: isDailySlot,
+    isDailyCategory: isDailyCategory,
+    groupDailyTasks: groupDailyTasks,
+    dailyTaskProgress: dailyTaskProgress
   };
 })();
 // @shared-rules-end

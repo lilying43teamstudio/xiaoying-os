@@ -11,6 +11,10 @@ import ActionPage from './pages/ActionPage.jsx';
 import BossPage from './pages/BossPage.jsx';
 import GrowthPage from './pages/GrowthPage.jsx';
 import IntelPage from './pages/IntelPage.jsx';
+import GratitudePage from './pages/GratitudePage.jsx';
+import TodayPage from './pages/TodayPage.jsx';
+import { createDailyTasksApi, createDemoDailyTasksApi } from './lib/dailyTasksApi.js';
+import { createGratitudeApi, createDemoGratitudeApi } from './lib/gratitudeApi.js';
 import XYRules from './lib/rules.js';
 import { parseWidgetJson } from './components/DailyWidgets.jsx';
 import { createDemoState } from './lib/demoData.js';
@@ -127,7 +131,7 @@ export default function App() {
     return loadCachedState() || EMPTY_STATE;
   });
 
-  const [activeTab, setActiveTab] = useState('calendar');
+  const [activeTab, setActiveTab] = useState('today');
   const [undoInfo, setUndoInfo] = useState(null);
   const [undoLeft, setUndoLeft] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -141,6 +145,13 @@ export default function App() {
   revRef.current = state.rev || 0;
 
   const todayStr = getLogicalDate();
+
+  // v2.4.6 每日感恩：獨立 API（不進同步表、不進離線佇列、不碰分數）
+  const gratitudeApi = useMemo(
+    () => (isDemo ? createDemoGratitudeApi(todayStr) : createGratitudeApi({ call: callGasProxy, newId: ulid })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isDemo]
+  );
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -354,6 +365,15 @@ export default function App() {
       }
     },
     [isDemo, handleAuthFailure, refreshQueueState, runSyncDelta, showToast]
+  );
+
+  // v2.4.7 每日任務表：讀取直接打 /api/gas；寫入走 mutateRemote（離線自動入佇列）；/demo 用本機資料
+  const mutateRemoteRef = useRef(mutateRemote);
+  mutateRemoteRef.current = mutateRemote;
+  const dailyTasksApi = useMemo(
+    () => (isDemo ? createDemoDailyTasksApi(todayStr) : createDailyTasksApi({ call: callGasProxy, mutate: (a, p) => mutateRemoteRef.current(a, p), newId: ulid })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isDemo]
   );
 
   // MF-2：讀取 system_config 的 config_key / config_value
@@ -1100,6 +1120,14 @@ export default function App() {
             onToggleMilestone={handleToggleMilestone}
             onClaimReward={handleClaimReward}
           />
+        )}
+
+        {activeTab === 'today' && (
+          <TodayPage todayStr={todayStr} api={dailyTasksApi} isDemo={isDemo} showToast={showToast} />
+        )}
+
+        {activeTab === 'gratitude' && (
+          <GratitudePage todayStr={todayStr} api={gratitudeApi} isDemo={isDemo} showToast={showToast} />
         )}
 
         {(activeTab === 'growth' || activeTab === 'intel') && (
