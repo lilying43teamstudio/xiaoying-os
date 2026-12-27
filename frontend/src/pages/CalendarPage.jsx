@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, CheckSquare, Square, Plus, Coffee, Flame, Palmtree, X } from 'lucide-react';
 import XYRules from '../lib/rules.js';
+import { eventDates, eventTimeLabel } from '../lib/calendarSpan.js';
 
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 const BAR_STYLES = [
@@ -65,19 +66,20 @@ export default function CalendarPage({
   const ctx = useMemo(() => XYRules.buildContext(tables), [tables]);
 
   const marks = useMemo(() => {
+    // m[日期][色條] = { left, right }：left／right 表示跨日行程往前一天／後一天貫穿
     const m = {};
-    const add = (date, key) => {
+    const add = (date, key, left = false, right = false) => {
       if (!date) return;
       const d = String(date).slice(0, 10);
       if (!m[d]) m[d] = {};
-      m[d][key] = true;
+      const cur = m[d][key] || { left: false, right: false };
+      m[d][key] = { left: cur.left || left, right: cur.right || right };
     };
     (calendarEvents || []).forEach((ev) => {
       const cat = String(ev.category || '');
-      if (cat.startsWith('ns_')) add(ev.date, 'ns');
-      else if (cat === 'hp_client') add(ev.date, 'hp');
-      else if (cat === 'growth_study') add(ev.date, 'learning');
-      else add(ev.date, 'shift');
+      const key = cat.startsWith('ns_') ? 'ns' : cat === 'hp_client' ? 'hp' : cat === 'growth_study' ? 'learning' : 'shift';
+      const dates = eventDates(ev);
+      dates.forEach((d, i) => add(d, key, i > 0, i < dates.length - 1));
     });
     (tables.ns_activities || []).forEach((a) => { if (!a.is_deleted) add(a.date, 'ns'); });
     (tables.hp_activities || []).forEach((a) => { if (!a.is_deleted) add(a.date, 'hp'); });
@@ -94,7 +96,12 @@ export default function CalendarPage({
     () => (tables.ai_tasks || []).filter((t) => !t.is_deleted && String(t.date) === selected && t.status !== 'cancelled'),
     [tables.ai_tasks, selected]
   );
-  const dayEvents = useMemo(() => (calendarEvents || []).filter((ev) => ev.date === selected), [calendarEvents, selected]);
+  const dayEvents = useMemo(
+    () => (calendarEvents || [])
+      .filter((ev) => eventDates(ev).includes(selected))
+      .sort((a, b) => String(a.start_iso).localeCompare(String(b.start_iso))),
+    [calendarEvents, selected]
+  );
   // 取消行程二次確認：點一下變「確認取消？」，4 秒沒按就自動恢復，避免手機誤觸
   const evKey = (ev) => `${ev.event_id}|${ev.start_iso}`;
   const [confirmEv, setConfirmEv] = useState('');
@@ -190,9 +197,14 @@ export default function CalendarPage({
                 </span>
                 {hol && <span className="text-[9px] text-emerald-600 font-bold leading-tight">假</span>}
                 <span className="mt-auto space-y-0.5 w-full">
-                  {BAR_STYLES.filter((b) => mk[b.key]).map((b) => (
-                    <span key={b.key} className={`block h-1 rounded-full ${b.cls}`} />
-                  ))}
+                  {BAR_STYLES.filter((b) => mk[b.key]).map((b) => {
+                    const { left, right } = mk[b.key];
+                    const span = left && right ? 'middle' : left ? 'end' : right ? 'start' : 'single';
+                    // 跨日貫穿：往左延伸蓋過格子內距＋1px 格線、往右延伸到格子邊緣，相鄰兩格的色條接成一條
+                    const style = { marginLeft: left ? '-5px' : 0, marginRight: right ? '-4px' : 0 };
+                    const round = left && right ? 'rounded-none' : left ? 'rounded-r-full' : right ? 'rounded-l-full' : 'rounded-full';
+                    return <span key={b.key} data-bar={b.key} data-span={span} style={style} className={`block h-1 ${round} ${b.cls}`} />;
+                  })}
                 </span>
               </button>
             );
@@ -261,9 +273,20 @@ export default function CalendarPage({
               const k = evKey(ev);
               const confirming = confirmEv === k;
               return (
-                <div key={k} className="text-[11px] text-slate-600 flex items-center gap-2 min-h-[28px]">
-                  <span className="text-slate-400 w-10 shrink-0">{ev.start_hhmm}</span>
-                  <span className="truncate flex-1 min-w-0">{ev.title}{ev.recurring ? <span className="ml-1 text-[10px] text-slate-400">（重複）</span> : null}</span>
+                <div key={k} className="text-[11px] text-slate-600 flex items-center gap-2 min-h-[28px]" data-event-row={k}>
+                  {(() => {
+                    const multi = eventDates(ev).length > 1;
+                    return (
+                      <>
+                        <span className={`text-slate-400 shrink-0 ${multi ? '' : 'w-10'}`} data-testid="event-time">{eventTimeLabel(ev)}</span>
+                        <span className="truncate flex-1 min-w-0">
+                          {multi && <span className="mr-1 px-1 py-0.5 rounded bg-slate-100 text-[10px] text-slate-500 font-bold">跨日</span>}
+                          {ev.title}
+                          {ev.recurring ? <span className="ml-1 text-[10px] text-slate-400">（重複）</span> : null}
+                        </span>
+                      </>
+                    );
+                  })()}
                   {onCancelEvent && (confirming ? (
                     <span className="flex items-center gap-1 shrink-0">
                       <button
