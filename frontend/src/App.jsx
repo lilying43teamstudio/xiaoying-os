@@ -753,6 +753,31 @@ export default function App() {
     });
   };
 
+  /** 月曆行程列「取消」：先從畫面移除，再請後端刪除當天那一筆（重複行程只刪這一天）；4xx 放回原位 */
+  const handleCancelCalendarEvent = async (ev) => {
+    const same = (x) => x.event_id === ev.event_id && x.start_iso === ev.start_iso;
+    const before = state.calendarEvents || [];
+    const idx = before.findIndex(same);
+    if (idx < 0) return;
+    const title = String(ev.title || '');
+    await optimisticMutate(
+      (prev) => ({ ...prev, calendarEvents: (prev.calendarEvents || []).filter((x) => !same(x)) }),
+      (prev) => {
+        const list = [...(prev.calendarEvents || [])];
+        if (!list.some(same)) list.splice(Math.min(idx, list.length), 0, ev);
+        return { ...prev, calendarEvents: list };
+      },
+      ACTIONS.CANCEL_CALENDAR_EVENT,
+      { event_id: ev.event_id, date: ev.date, start_time: ev.start_time || ev.start_hhmm, title },
+      {
+        queuedMsg: `已暫存取消「${title}」（恢復連線後刪除）`,
+        okMsg: (data) => (isDemo || !data || data.deleted !== false
+          ? `已取消「${title}」${ev.recurring ? '（只取消這一天，之後的重複行程保留）' : ''}`
+          : '這筆行程已不在日曆上（可能已被刪除或改過時間）')
+      }
+    );
+  };
+
   const handleToggleMilestone = (id) => {
     const list = safeJson(configMap.boss_milestones_json, null);
     const base = Array.isArray(list) ? list : [
@@ -1026,6 +1051,7 @@ export default function App() {
             todayStr={todayStr}
             tables={state.tables}
             calendarEvents={state.calendarEvents}
+            onCancelEvent={handleCancelCalendarEvent}
             scoreboard={scoreboard}
             rewards={rewards}
             onToggleTask={handleToggleTask}

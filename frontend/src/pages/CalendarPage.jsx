@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, CheckSquare, Square, Plus, Coffee, Flame, Palmtree } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, CheckSquare, Square, Plus, Coffee, Flame, Palmtree, X } from 'lucide-react';
 import XYRules from '../lib/rules.js';
 
 const WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -51,6 +51,7 @@ export default function CalendarPage({
   onToggleTask,
   onUpsertTask,
   onSetDayMode,
+  onCancelEvent,
   onClaimReward
 }) {
   const [anchor, setAnchor] = useState(`${todayStr.slice(0, 7)}-01`);
@@ -94,6 +95,14 @@ export default function CalendarPage({
     [tables.ai_tasks, selected]
   );
   const dayEvents = useMemo(() => (calendarEvents || []).filter((ev) => ev.date === selected), [calendarEvents, selected]);
+  // 取消行程二次確認：點一下變「確認取消？」，4 秒沒按就自動恢復，避免手機誤觸
+  const evKey = (ev) => `${ev.event_id}|${ev.start_iso}`;
+  const [confirmEv, setConfirmEv] = useState('');
+  useEffect(() => {
+    if (!confirmEv) return undefined;
+    const t = setTimeout(() => setConfirmEv(''), 4000);
+    return () => clearTimeout(t);
+  }, [confirmEv]);
   const selectedMode = XYRules.dayModeOf(ctx, selected);
 
   const t = scoreboard.targets;
@@ -248,12 +257,38 @@ export default function CalendarPage({
 
         {dayEvents.length > 0 && (
           <div className="space-y-1">
-            {dayEvents.map((ev) => (
-              <div key={ev.event_id} className="text-[11px] text-slate-600 flex gap-2">
-                <span className="text-slate-400 w-10">{ev.start_hhmm}</span>
-                <span className="truncate">{ev.title}</span>
-              </div>
-            ))}
+            {dayEvents.map((ev) => {
+              const k = evKey(ev);
+              const confirming = confirmEv === k;
+              return (
+                <div key={k} className="text-[11px] text-slate-600 flex items-center gap-2 min-h-[28px]">
+                  <span className="text-slate-400 w-10 shrink-0">{ev.start_hhmm}</span>
+                  <span className="truncate flex-1 min-w-0">{ev.title}{ev.recurring ? <span className="ml-1 text-[10px] text-slate-400">（重複）</span> : null}</span>
+                  {onCancelEvent && (confirming ? (
+                    <span className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={`確認取消行程-${ev.start_hhmm}-${ev.title}`}
+                        onClick={() => { setConfirmEv(''); onCancelEvent(ev); }}
+                        className="px-2 py-1 rounded-lg bg-rose-600 text-white font-bold"
+                      >
+                        {ev.recurring ? '確認取消（只取消這一天）？' : '確認取消？'}
+                      </button>
+                      <button type="button" aria-label={`不取消-${ev.start_hhmm}-${ev.title}`} onClick={() => setConfirmEv('')} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600">不要</button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`取消行程-${ev.start_hhmm}-${ev.title}`}
+                      onClick={() => setConfirmEv(k)}
+                      className="px-2 py-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 flex items-center gap-0.5 shrink-0"
+                    >
+                      <X className="w-3 h-3" />取消
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
           </div>
         )}
 

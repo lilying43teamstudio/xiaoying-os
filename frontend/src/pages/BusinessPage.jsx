@@ -12,7 +12,9 @@ import {
   Undo2,
   Ban,
   Trash2,
-  CalendarClock
+  CalendarClock,
+  Check,
+  Gift
 } from 'lucide-react';
 import {
   NS_TRUST_GRID,
@@ -53,9 +55,30 @@ export default function BusinessPage({
   onRevertNsStage,
   onCreateHpDeal,
   onAdvanceHpStage,
-  onUpdateHpProject
+  onUpdateHpProject,
+  onAskHpReferral
 }) {
   const subTab = section;
+  const [askingId, setAskingId] = useState('');
+
+  // 已要求轉介紹的案件：從 hp_activities 認（重整後仍在；Undo 後自動恢復可按）
+  const askedProjectIds = useMemo(() => {
+    const set = new Set();
+    (tables?.hp_activities || []).forEach((a) => {
+      if (!a.is_deleted && a.type === 'hp_ask_referral' && a.project_code) set.add(a.project_code);
+    });
+    return set;
+  }, [tables]);
+
+  const askReferral = async (p) => {
+    if (!onAskHpReferral || askingId || askedProjectIds.has(p.id) || p.status === 'cancelled') return;
+    setAskingId(p.id);
+    try {
+      await onAskHpReferral(p);
+    } finally {
+      setTimeout(() => setAskingId(''), 400);
+    }
+  };
   const [editingProjectId, setEditingProjectId] = useState('');
   const [editQuote, setEditQuote] = useState('');
   const [editPkg, setEditPkg] = useState('');
@@ -455,6 +478,38 @@ export default function BusinessPage({
                         <button type="button" aria-label={`HY 刪除-${p.id}`} onClick={() => setConfirmDeleteId(p.id)} className="px-2 py-1 rounded-lg bg-slate-100 text-rose-600 font-bold flex items-center gap-1"><Trash2 className="w-3 h-3" />刪除</button>
                       )}
                     </div>
+                    {/* 要求轉介紹：獨立功能格（+1、不動 6 階段主進度、5 秒可復原） */}
+                    {(() => {
+                      const asked = askedProjectIds.has(p.id);
+                      const cancelled = p.status === 'cancelled';
+                      const wonIdx = HP_FUNNEL_STAGES.findIndex((st) => st.key === 'won');
+                      const highlight = !asked && !cancelled && curIdx >= wonIdx;
+                      return (
+                        <button
+                          type="button"
+                          aria-label={`HY 要求轉介紹-${p.id}`}
+                          aria-pressed={asked}
+                          disabled={asked || cancelled || askingId === p.id}
+                          onClick={() => askReferral(p)}
+                          className={`w-full py-2 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                            asked
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : cancelled
+                                ? 'bg-slate-100 text-slate-400'
+                                : highlight
+                                  ? 'bg-emerald-600 text-white shadow-sm ring-2 ring-emerald-300'
+                                  : 'bg-white text-emerald-700 border border-emerald-300'
+                          }`}
+                        >
+                          {asked ? (
+                            <><Check className="w-4 h-4" />已要求轉介紹</>
+                          ) : (
+                            <><Gift className="w-4 h-4" />要求轉介紹 +1</>
+                          )}
+                        </button>
+                      );
+                    })()}
+
                     {editingProjectId === p.id && (
                       <div className="grid grid-cols-3 gap-2 bg-orange-50 border border-orange-200 rounded-2xl p-2.5">
                         <select value={editPkg} onChange={(e) => setEditPkg(e.target.value)} className="px-2 py-1.5 rounded-xl border border-slate-200 text-xs bg-white">

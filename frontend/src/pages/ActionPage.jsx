@@ -212,6 +212,7 @@ export default function ActionPage({
           onCreateHpDeal={onCreateHpDeal}
           onAdvanceHpStage={onAdvanceHpStage}
           onUpdateHpProject={onUpdateHpProject}
+          onAskHpReferral={(p) => onRecordActivity({ line: 'hp', step_code: 'hp_ask_referral', units: 1, project_id: p.id, client_id: p.client_id || '' })}
         />
       )}
     </div>

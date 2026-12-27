@@ -27,6 +27,7 @@ export const ACTIONS = {
   ADD_INBOX_ITEM: 'addInboxItem',
   UPSERT_CALENDAR_EVENT: 'upsertCalendarEvent',
   DELETE_CALENDAR_EVENT: 'deleteCalendarEvent',
+  CANCEL_CALENDAR_EVENT: 'cancelCalendarEvent',
   UPDATE_CONFIG: 'updateConfig',
   UPDATE_AI_TICKET: 'updateAiTicket',
 

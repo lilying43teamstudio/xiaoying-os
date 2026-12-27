@@ -204,6 +204,9 @@ export function createDemoState() {
       lang_daily_mistakes: [],
       lang_variant_drills: []
     },
-    calendarEvents: []
+    calendarEvents: [
+      { event_id: 'DEMO-EV-1@google.com', title: '上課＋課間安靜推進', date: today, start_iso: `${today}T09:00:00+08:00`, end_iso: `${today}T12:00:00+08:00`, start_hhmm: '09:00', start_time: '09:00', end_hhmm: '12:00', category: 'meeting_class', recurring: true, managed: false },
+      { event_id: 'DEMO-EV-2@google.com', title: '南山保險跑業務', date: today, start_iso: `${today}T17:00:00+08:00`, end_iso: `${today}T19:00:00+08:00`, start_hhmm: '17:00', start_time: '17:00', end_hhmm: '19:00', category: 'ns_prospect', recurring: false, managed: false }
+    ]
   };
 }
