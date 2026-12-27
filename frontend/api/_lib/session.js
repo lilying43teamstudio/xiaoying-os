@@ -126,7 +126,10 @@ export function mapGasErrorToHttpStatus(code) {
     case 'ACTION_NOT_ALLOWED':
       return 403;
     case 'CONFLICT':
+    case 'NOT_ELIGIBLE':
       return 409;
+    case 'CALENDAR_NOT_CONFIGURED':
+      return 422;
     case 'VALIDATION_ERROR':
     case 'PII_DETECTED':
       return 422;

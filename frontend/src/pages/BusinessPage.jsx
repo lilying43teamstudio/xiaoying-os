@@ -8,7 +8,11 @@ import {
   Pencil,
   CheckCircle2,
   ChevronRight,
-  X
+  X,
+  Undo2,
+  Ban,
+  Trash2,
+  CalendarClock
 } from 'lucide-react';
 import {
   NS_TRUST_GRID,
@@ -18,9 +22,11 @@ import {
   HP_AREAS,
   HP_PACKAGES,
   HP_FUNNEL_STAGES,
+  HP_SOURCES,
+  NS_SALES_STEPS,
   computeCompositeTier,
-  computeNanShanMetrics,
-  formatNtd
+  formatQuote,
+  addDays
 } from '../lib/scoring.js';
 
 function getCurrentHpStageIndex(proj) {
@@ -31,16 +37,29 @@ function getCurrentHpStageIndex(proj) {
   return idx;
 }
 
+/**
+ * v2.4 名單與案件（嵌在行動量表裡）：section = 'ns' 南山名單、'hp' HY.Pingu 案件
+ * - 南山下次定聯：可點日期，附 +3／+7／+14 天與清除，同步 Aiteam 日曆
+ * - 南山階段回退：撤回該客戶最近一次（非補記）計分，補記一起撤回
+ * - HY.Pingu：報價選填（未填顯示「尚未報價」）、來源含「親友轉介紹」、階段可回退、案件可編輯／取消／軟刪除
+ */
 export default function BusinessPage({
+  section = 'ns',
   tables,
   todayStr,
   onSelectClient,
   onUpsertClient,
+  onUpdateNextContact,
+  onRevertNsStage,
   onCreateHpDeal,
-  onUpsertHpProject,
-  onOpenSupervisorReport
+  onAdvanceHpStage,
+  onUpdateHpProject
 }) {
-  const [subTab, setSubTab] = useState('ns');
+  const subTab = section;
+  const [editingProjectId, setEditingProjectId] = useState('');
+  const [editQuote, setEditQuote] = useState('');
+  const [editPkg, setEditPkg] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
   // 南山新增／編輯名單表單（嚴格拆成 4 欄，A1/A2/B1/B2 絕不出現於手選下拉）
@@ -61,8 +80,19 @@ export default function BusinessPage({
   const [hpArea, setHpArea] = useState('北投');
   const [hpPkg, setHpPkg] = useState('品牌官網');
   const [hpQuote, setHpQuote] = useState('');
+  const [hpSource, setHpSource] = useState(HP_SOURCES[0]);
 
-  const nsMetrics = useMemo(() => computeNanShanMetrics(tables, todayStr), [tables, todayStr]);
+  // 每位客戶最近一次「非補記」的南山推銷計分（供階段回退）
+  const latestNsAct = useMemo(() => {
+    const map = {};
+    (tables.ns_activities || []).forEach((a) => {
+      if (a.is_deleted || a.card === 'recruit' || a.is_backfill === true || a.is_backfill === 'TRUE' || !a.client_id) return;
+      const prev = map[a.client_id];
+      if (!prev || String(a.date) >= String(prev.date)) map[a.client_id] = a;
+    });
+    return map;
+  }, [tables.ns_activities]);
+  const stepLabel = (code) => (NS_SALES_STEPS.find((x) => x.code === code) || {}).label || code;
 
   const nsClients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -147,7 +177,9 @@ export default function BusinessPage({
       business_name: hpName.trim(),
       area: hpArea,
       packages: hpPkg,
-      quote_amount: Number(hpQuote || 0),
+      source: hpSource,
+      // 報價選填：沒填就存空字串（顯示「尚未報價」），不存 0
+      quote_amount: String(hpQuote).trim() === '' ? '' : Number(hpQuote),
       inquiry_date: todayStr
     });
     setHpName('');
@@ -156,79 +188,24 @@ export default function BusinessPage({
   };
 
   const handleAdvanceHpStage = async (proj, targetStage) => {
-    // 僅送 hp_projects 合法欄位，階段由日期欄位推導
-    await onUpsertHpProject({
-      ...proj,
-      [targetStage.dateField]: proj[targetStage.dateField] || todayStr
-    });
+    if (proj[targetStage.dateField]) return;
+    await onAdvanceHpStage(proj, targetStage);
+  };
+
+  const startEditProject = (p) => {
+    setEditingProjectId(p.id);
+    setEditQuote(p.quote_amount === '' || p.quote_amount === null || p.quote_amount === undefined || Number(p.quote_amount) === 0 ? '' : String(p.quote_amount));
+    setEditPkg(p.packages || HP_PACKAGES[0]);
+  };
+  const saveEditProject = async (p) => {
+    await onUpdateHpProject(p, 'edit', { quote_amount: editQuote.trim(), packages: editPkg });
+    setEditingProjectId('');
   };
 
   return (
     <div className="space-y-4">
-      {/* 分庫切換（XY_NS vs XY_HP） */}
-      <div className="bg-slate-200/80 p-1 rounded-2xl grid grid-cols-2 gap-1 text-xs font-bold">
-        <button
-          type="button"
-          onClick={() => setSubTab('ns')}
-          className={`py-2 rounded-xl transition-all ${
-            subTab === 'ns' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'
-          }`}
-        >
-          南山人壽 (XY_NS)
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('hp')}
-          className={`py-2 rounded-xl transition-all ${
-            subTab === 'hp' ? 'bg-white text-orange-700 shadow-sm' : 'text-slate-500'
-          }`}
-        >
-          HY.Pingu 接案 (XY_HP)
-        </button>
-      </div>
-
       {subTab === 'ns' ? (
         <div className="space-y-4">
-          {/* 週／月活動量概覽 + 主管檢視模式入口 */}
-          <section className="bg-slate-900 text-white rounded-3xl p-4 space-y-3 shadow-lg">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="text-[11px] text-slate-400">本週銷售百分卡</div>
-                <div className="text-2xl font-black text-sky-400">
-                  {nsMetrics.weekSales.points} <span className="text-xs font-normal text-slate-400">/ 100 分</span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenSupervisorReport}
-                className="px-3 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold flex items-center gap-1.5"
-              >
-                <FileBarChart2 className="w-4 h-4" />
-                主管檢視模式
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-slate-800/80 rounded-xl p-2">
-                <div className="text-[10px] text-slate-400">本週約訪</div>
-                <div className="text-sm font-bold">{nsMetrics.weekSales.counts.appt} 通</div>
-              </div>
-              <div className="bg-slate-800/80 rounded-xl p-2">
-                <div className="text-[10px] text-slate-400">本週面談</div>
-                <div className="text-sm font-bold">{nsMetrics.weekSales.counts.meeting} 場</div>
-              </div>
-              <div className="bg-slate-800/80 rounded-xl p-2">
-                <div className="text-[10px] text-slate-400">本週增員</div>
-                <div className="text-sm font-bold text-purple-300">{nsMetrics.weekRecruit.points} 分</div>
-              </div>
-            </div>
-
-            <div className="text-[11px] bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-2 text-amber-200 flex items-center gap-1.5">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-              <span>瓶頸診斷：{nsMetrics.weekSales.bottleneck}</span>
-            </div>
-          </section>
-
           {/* 搜尋與新增南山名單 */}
           <div className="flex items-center gap-2">
             <div className="flex-1 relative">
@@ -277,14 +254,56 @@ export default function BusinessPage({
                           <span className="text-xs text-slate-400 truncate">({c.nickname})</span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-2 flex-wrap">
-                        <span>下次定聯：{c.next_contact_date || '未排'}</span>
+                      <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
+                        <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>下次定聯</span>
+                        <input
+                          type="date"
+                          aria-label={`下次定聯日期-${c.id}`}
+                          value={c.next_contact_date || ''}
+                          onChange={(e) => onUpdateNextContact(c, e.target.value)}
+                          className="px-1.5 py-0.5 rounded-lg border border-slate-200 text-[11px] bg-white"
+                        />
+                        {[3, 7, 14].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            aria-label={`定聯 +${n} 天-${c.id}`}
+                            onClick={() => onUpdateNextContact(c, addDays(todayStr, n))}
+                            className="px-1.5 py-0.5 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-700 font-bold text-[10px]"
+                          >
+                            +{n}
+                          </button>
+                        ))}
+                        {c.next_contact_date && (
+                          <button
+                            type="button"
+                            aria-label={`清除定聯-${c.id}`}
+                            onClick={() => onUpdateNextContact(c, '')}
+                            className="px-1.5 py-0.5 rounded-lg bg-slate-100 text-slate-500 text-[10px]"
+                          >
+                            清除
+                          </button>
+                        )}
                         {overdue && (
                           <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[10px]">
                             已逾期
                           </span>
                         )}
                       </div>
+                      {latestNsAct[c.id] && (
+                        <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          <span>目前階段：{stepLabel(latestNsAct[c.id].step_code)}（{latestNsAct[c.id].date}）</span>
+                          <button
+                            type="button"
+                            aria-label={`南山階段回退-${c.id}`}
+                            onClick={() => onRevertNsStage(latestNsAct[c.id])}
+                            className="px-1.5 py-0.5 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-bold flex items-center gap-0.5"
+                          >
+                            <Undo2 className="w-3 h-3" />回退
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -310,10 +329,10 @@ export default function BusinessPage({
             <div>
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                 <Briefcase className="w-4 h-4 text-orange-600" />
-                HY.Pingu 7 階段案件漏斗
+                HY.Pingu 案件
               </h2>
               <p className="text-[11px] text-slate-500">
-                詢問 → 診斷 → 提案 → 報價 → 成交（收到訂金或簽約）→ 製作中 → 交付
+                新增準客戶 → 實機 DEMO → 正式報價 → 收訂開工 → 製作中 → 交機收尾款（報價確認、製作中不計分）
               </p>
             </div>
             <button
@@ -362,15 +381,26 @@ export default function BusinessPage({
                   type="number"
                   value={hpQuote}
                   onChange={(e) => setHpQuote(e.target.value)}
-                  placeholder="報價金額"
+                  placeholder="報價（選填）"
+                  aria-label="報價（選填）"
                   className="px-2.5 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
+              <select
+                aria-label="客戶來源"
+                value={hpSource}
+                onChange={(e) => setHpSource(e.target.value)}
+                className="w-full px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+              >
+                {HP_SOURCES.map((x) => (
+                  <option key={x} value={x}>來源：{x}</option>
+                ))}
+              </select>
               <button
                 type="submit"
                 className="w-full py-2.5 rounded-xl bg-orange-600 text-white text-xs font-bold"
               >
-                新增至詢問階段
+                新增為準客戶
               </button>
             </form>
           )}
@@ -401,14 +431,39 @@ export default function BusinessPage({
                           <span className="font-bold text-sm text-slate-900">{displayName}</span>
                         </div>
                         <div className="text-[11px] text-slate-500 mt-0.5">
-                          {p.packages || '未指定方案'}・報價 {formatNtd(p.quote_amount)}
+                          {p.packages || '未指定方案'}・{formatQuote(p.quote_amount) === '尚未報價' ? '尚未報價' : `報價 ${formatQuote(p.quote_amount)}`}
+                          {cli.source ? `・${cli.source}` : ''}
                           {p.won_date ? `・成交日 ${p.won_date}` : ''}
                         </div>
                       </div>
-                      <span className="px-2.5 py-1 rounded-full bg-slate-900 text-white text-[11px] font-bold shrink-0">
-                        {HP_FUNNEL_STAGES[curIdx]?.label || '詢問'}
+                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${p.status === 'cancelled' ? 'bg-slate-200 text-slate-500' : 'bg-slate-900 text-white'}`}>
+                        {p.status === 'cancelled' ? '已取消' : (HP_FUNNEL_STAGES[curIdx]?.label || '新增準客戶')}
                       </span>
                     </div>
+
+                    {/* 回退／編輯／取消／刪除 */}
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      <button type="button" aria-label={`HY 階段回退-${p.id}`} disabled={curIdx === 0} onClick={() => onUpdateHpProject(p, 'revert')} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold disabled:opacity-40 flex items-center gap-1"><Undo2 className="w-3 h-3" />回退一階</button>
+                      <button type="button" aria-label={`HY 編輯-${p.id}`} onClick={() => startEditProject(p)} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold flex items-center gap-1"><Pencil className="w-3 h-3" />編輯</button>
+                      <button type="button" aria-label={`HY ${p.status === 'cancelled' ? '恢復' : '取消'}-${p.id}`} onClick={() => onUpdateHpProject(p, p.status === 'cancelled' ? 'reactivate' : 'cancel')} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold flex items-center gap-1"><Ban className="w-3 h-3" />{p.status === 'cancelled' ? '恢復案件' : '取消案件'}</button>
+                      {confirmDeleteId === p.id ? (
+                        <span className="flex items-center gap-1">
+                          <button type="button" onClick={() => { setConfirmDeleteId(''); onUpdateHpProject(p, 'delete'); }} className="px-2 py-1 rounded-lg bg-rose-600 text-white font-bold">確定刪除</button>
+                          <button type="button" onClick={() => setConfirmDeleteId('')} className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600">不刪</button>
+                        </span>
+                      ) : (
+                        <button type="button" aria-label={`HY 刪除-${p.id}`} onClick={() => setConfirmDeleteId(p.id)} className="px-2 py-1 rounded-lg bg-slate-100 text-rose-600 font-bold flex items-center gap-1"><Trash2 className="w-3 h-3" />刪除</button>
+                      )}
+                    </div>
+                    {editingProjectId === p.id && (
+                      <div className="grid grid-cols-3 gap-2 bg-orange-50 border border-orange-200 rounded-2xl p-2.5">
+                        <select value={editPkg} onChange={(e) => setEditPkg(e.target.value)} className="px-2 py-1.5 rounded-xl border border-slate-200 text-xs bg-white">
+                          {HP_PACKAGES.map((x) => <option key={x} value={x}>{x}</option>)}
+                        </select>
+                        <input type="number" aria-label="編輯報價" value={editQuote} onChange={(e) => setEditQuote(e.target.value)} placeholder="報價（可留空）" className="px-2 py-1.5 rounded-xl border border-slate-200 text-xs" />
+                        <button type="button" onClick={() => saveEditProject(p)} className="rounded-xl bg-orange-600 text-white text-xs font-bold">儲存</button>
+                      </div>
+                    )}
 
                     {/* 7 階段進度條 */}
                     <div className="grid grid-cols-7 gap-1">
@@ -439,7 +494,7 @@ export default function BusinessPage({
                         className="w-full py-2 rounded-xl bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 text-xs font-bold"
                       >
                         推進至下一階段：{nextStage.label}
-                        {nextStage.key === 'won' ? '（收到訂金或簽約記 won_date）' : ''}
+                        {nextStage.key === 'won' ? '（收到訂金或簽約）' : ''}
                       </button>
                     ) : (
                       <div className="text-xs text-emerald-700 font-bold flex items-center justify-center gap-1 py-1">

@@ -1,11 +1,28 @@
 import { sendJson, timingSafeEqualStr, forwardToGas, readRawBody } from './_lib/session.js';
 
-const ALLOWED_AGENT_ACTIONS = new Set(['aiLogLearningSession', 'aiCreateTicket']);
+// v2.4 Agent 允許清單（寫入一律帶 mutation_id，重送不重寫）
+export const ALLOWED_AGENT_ACTIONS = new Set([
+  // 既有
+  'aiLogLearningSession', 'aiCreateTicket',
+  // 寫入
+  'aiUpsertTasks', 'aiScheduleTasks', 'aiLogLife', 'aiLogAction',
+  'aiLogDailyMistakes', 'aiWriteVariantDrills', 'aiRecordDrillResult',
+  // 讀取
+  'aiListPendingMistakes', 'aiListReadyDrills', 'aiListBriefs',
+  // 模式
+  'aiSetDayMode'
+]);
+const READ_AGENT_ACTIONS = new Set(['aiListPendingMistakes', 'aiListBriefs']);
+// aiListReadyDrills：mark_sent 省略或 false 是讀取；mark_sent: true 會把題目標成 sent，屬於寫入
+const isReadCall = (action, payload) => READ_AGENT_ACTIONS.has(action) || (action === 'aiListReadyDrills' && payload.mark_sent !== true);
 
 /**
  * 供 Grok Bot / iPhone 捷徑呼叫之專屬 Agent 端點：
  * - Authorization: Bearer <AGENT_TOKEN_GROK>（常數時間比對，actor 由 token 決定）
- * - 僅放行 aiLogLearningSession 與 aiCreateTicket
+ *   選填 AGENT_TOKEN_GEMINI：設了之後 Gemini 用自己的 Token，actor 記為 gemini_agent
+ * - 僅放行 ALLOWED_AGENT_ACTIONS（v2.4 共 13 個；aiListBriefs 為唯讀）
+ * - 寫入動作的 mutation_id：body.mutation_id → body.request_id；沒帶就回 422，避免 AI 重送造成重複寫入
+ *   （aiListReadyDrills 只有 mark_sent: true 時算寫入；同一個 mutation_id 重送會重播同一批題目）
  * - 支援純文字輸入：自動擷取第一個 '{' 到最後一個 '}' 解析為 JSON
  */
 export default async function handler(req, res) {
@@ -16,17 +33,19 @@ export default async function handler(req, res) {
 
     const authHeader = String(req.headers.authorization || '');
     const expectedToken = process.env.AGENT_TOKEN_GROK || '';
+    const geminiToken = process.env.AGENT_TOKEN_GEMINI || '';
     if (!expectedToken) {
       return sendJson(res, 503, { ok: false, data: null, error: { code: 'SERVER_MISCONFIGURED', message: '尚未設定 AGENT_TOKEN_GROK', retryable: false } });
     }
 
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     const incomingToken = match ? match[1].trim() : '';
-    if (!incomingToken || !timingSafeEqualStr(incomingToken, expectedToken)) {
+    let verifiedActor = '';
+    if (incomingToken && timingSafeEqualStr(incomingToken, expectedToken)) verifiedActor = 'grok_agent';
+    else if (incomingToken && geminiToken && timingSafeEqualStr(incomingToken, geminiToken)) verifiedActor = 'gemini_agent';
+    if (!verifiedActor) {
       return sendJson(res, 401, { ok: false, data: null, error: { code: 'UNAUTHORIZED', message: 'Agent Bearer Token 無效', retryable: false } });
     }
-
-    const verifiedActor = 'grok_agent';
 
     let parsed;
     try {
@@ -52,13 +71,21 @@ export default async function handler(req, res) {
     }
 
     if (!ALLOWED_AGENT_ACTIONS.has(action)) {
-      return sendJson(res, 403, { ok: false, data: null, error: { code: 'ACTION_NOT_ALLOWED', message: 'Agent 端點僅允許 aiLogLearningSession 與 aiCreateTicket', retryable: false } });
+      return sendJson(res, 403, { ok: false, data: null, error: { code: 'ACTION_NOT_ALLOWED', message: `Agent 端點不允許的動作：${action}`, retryable: false } });
+    }
+
+    const mutationId = String(parsed.mutation_id || parsed.request_id || payload.mutation_id || payload.request_id || '').slice(0, 120);
+    // 讀取動作不需要 mutation_id；aiLogLearningSession 與 aiLogDailyMistakes 另有內容雜湊／source_session_id 冪等
+    const selfDeduped = action === 'aiLogLearningSession' || action === 'aiLogDailyMistakes';
+    const readCall = isReadCall(action, payload);
+    if (!readCall && !selfDeduped && !mutationId) {
+      return sendJson(res, 422, { ok: false, data: null, error: { code: 'VALIDATION_ERROR', message: '寫入動作必須帶 mutation_id（同一筆重送要用同一個值）', retryable: false } });
     }
 
     const result = await forwardToGas({
       action,
       payload,
-      mutationId: parsed.request_id ? String(parsed.request_id) : '',
+      mutationId: readCall ? '' : mutationId,
       actor: verifiedActor
     });
 

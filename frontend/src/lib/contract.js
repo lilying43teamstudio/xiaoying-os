@@ -1,5 +1,5 @@
 /**
- * 小穎外部作業系統 v2.3.2 — 前後端共用動作契約 (Single Source of Truth)
+ * 小穎外部作業系統 v2.4 — 前後端共用動作契約 (Single Source of Truth)
  * frontend/src/App.jsx 與 frontend/api/gas.js 共同引用，杜絕動作名稱分岔
  * （表名常數獨立存放於 tables.js，避免與動作白名單混淆）
  */
@@ -28,7 +28,17 @@ export const ACTIONS = {
   UPSERT_CALENDAR_EVENT: 'upsertCalendarEvent',
   DELETE_CALENDAR_EVENT: 'deleteCalendarEvent',
   UPDATE_CONFIG: 'updateConfig',
-  UPDATE_AI_TICKET: 'updateAiTicket'
+  UPDATE_AI_TICKET: 'updateAiTicket',
+
+  // v2.4
+  RECORD_HP_ACTIVITY: 'recordHpActivity',
+  UNDO_ACTIVITY: 'undoActivity',
+  UPDATE_NS_NEXT_CONTACT: 'updateNsNextContact',
+  UPDATE_HP_PROJECT: 'updateHpProject',
+  UPSERT_AI_TASK: 'upsertAiTask',
+  TOGGLE_AI_TASK: 'toggleAiTask',
+  CLAIM_REWARD: 'claimReward',
+  SET_DAY_MODE: 'setDayMode'
 };
 
 export const ALLOWED_CLIENT_ACTIONS = new Set(Object.values(ACTIONS));

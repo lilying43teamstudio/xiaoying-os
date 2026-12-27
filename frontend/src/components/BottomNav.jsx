@@ -1,18 +1,17 @@
 import React from 'react';
-import { Sun, Briefcase, Sprout, Trophy, Radio } from 'lucide-react';
+import { CalendarDays, Gauge, Swords } from 'lucide-react';
 
+// v2.4：前端只保留 3 頁；成長學習／情報室／主管檢視收進「系統設定 → 後台」
 const TABS = [
-  { id: 'today', label: '今日', icon: Sun },
-  { id: 'business', label: '業務', icon: Briefcase },
-  { id: 'growth', label: '成長', icon: Sprout },
-  { id: 'stats', label: '戰績', icon: Trophy },
-  { id: 'intel', label: '情報室', icon: Radio }
+  { id: 'calendar', label: '月曆', icon: CalendarDays },
+  { id: 'action', label: '行動量表', icon: Gauge },
+  { id: 'boss', label: 'BOSS 進度', icon: Swords }
 ];
 
-export default function BottomNav({ activeTab, onSelect, unreadAiCount }) {
+export default function BottomNav({ activeTab, onSelect }) {
   return (
-    <nav className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 safe-bottom">
-      <div className="max-w-xl mx-auto grid grid-cols-5">
+    <nav className="fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 safe-bottom" aria-label="主要導覽">
+      <div className="max-w-xl mx-auto grid grid-cols-3">
         {TABS.map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -21,6 +20,7 @@ export default function BottomNav({ activeTab, onSelect, unreadAiCount }) {
               key={t.id}
               type="button"
               onClick={() => onSelect(t.id)}
+              aria-current={active ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center py-2.5 text-[11px] font-medium transition-colors ${
                 active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-600'
               }`}
@@ -29,11 +29,6 @@ export default function BottomNav({ activeTab, onSelect, unreadAiCount }) {
                 <Icon className="w-4 h-4" />
               </div>
               <span className="mt-0.5">{t.label}</span>
-              {t.id === 'intel' && unreadAiCount > 0 && (
-                <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
-                  {unreadAiCount}
-                </span>
-              )}
             </button>
           );
         })}

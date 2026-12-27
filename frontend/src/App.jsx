@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { Settings, RefreshCw, Cloud, FlaskConical, WifiOff } from 'lucide-react';
+import { Settings, RefreshCw, Cloud, FlaskConical, WifiOff, ArrowLeft, Undo2 } from 'lucide-react';
 import BottomNav from './components/BottomNav.jsx';
 import UniversalInbox from './components/UniversalInbox.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import ClientDrawer from './components/ClientDrawer.jsx';
 import SupervisorReportModal from './components/SupervisorReportModal.jsx';
 import PinLockScreen from './components/PinLockScreen.jsx';
-import TodayPage from './pages/TodayPage.jsx';
-import BusinessPage from './pages/BusinessPage.jsx';
+import CalendarPage from './pages/CalendarPage.jsx';
+import ActionPage from './pages/ActionPage.jsx';
+import BossPage from './pages/BossPage.jsx';
 import GrowthPage from './pages/GrowthPage.jsx';
-import StatsPage from './pages/StatsPage.jsx';
 import IntelPage from './pages/IntelPage.jsx';
+import XYRules from './lib/rules.js';
 import { createDemoState } from './lib/demoData.js';
 import { ulid } from './lib/ulid.js';
 import { ACTIONS } from './lib/contract.js';
@@ -32,6 +33,7 @@ import {
   logoutCurrentDevice,
   logoutAllDevices,
   callGasProxy,
+  dropQueuedMutations,
   ApiAuthError
 } from './lib/api.js';
 import {
@@ -41,10 +43,12 @@ import {
   computeNanShanMetrics,
   computeBossMetrics,
   computeCompositeTier,
-  NS_SALES_STEPS,
-  NS_RECRUIT_STEPS,
   safeJson
 } from './lib/scoring.js';
+
+const HP_STAGE_TO_CODE = { inquiry: 'hp_inquiry', diagnosis: 'hp_diagnosis', proposal: 'hp_proposal', quote: 'hp_proposal', won: 'hp_won', delivered: 'hp_delivered' };
+const HP_STAGE_ORDER = ['inquiry', 'diagnosis', 'proposal', 'quote', 'won', 'in_progress', 'delivered'];
+const UNDO_WINDOW_MS = 5000;
 
 const EMPTY_STATE = {
   rev: 0,
@@ -65,7 +69,11 @@ const EMPTY_STATE = {
     [TABLES.HP_PROJECTS]: [],
     [TABLES.HP_ACTIVITIES]: [],
     [TABLES.AI_TICKETS]: [],
-    [TABLES.BRIEFS]: []
+    [TABLES.BRIEFS]: [],
+    [TABLES.AI_TASKS]: [],
+    [TABLES.REWARDS_LEDGER]: [],
+    [TABLES.LANG_DAILY_MISTAKES]: [],
+    [TABLES.LANG_VARIANT_DRILLS]: []
   },
   calendarEvents: []
 };
@@ -118,7 +126,9 @@ export default function App() {
     return loadCachedState() || EMPTY_STATE;
   });
 
-  const [activeTab, setActiveTab] = useState('today');
+  const [activeTab, setActiveTab] = useState('calendar');
+  const [undoInfo, setUndoInfo] = useState(null);
+  const [undoLeft, setUndoLeft] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState('');
@@ -176,7 +186,7 @@ export default function App() {
       if (flushRes.failed > 0) showToast(`有 ${flushRes.failed} 筆資料格式異常，已移至設定頁待處理`);
 
       // MF-1：直接使用 bootstrap 回傳的 calendar_events，不再另外發起重複的行事曆查詢
-      const bootRes = await callGasProxy(ACTIONS.BOOTSTRAP, {});
+      const bootRes = await callGasProxy(ACTIONS.BOOTSTRAP, { calendar_days: 42 });
       if (bootRes?.data) {
         markAuthOk();
         setOfflineMode(false);
@@ -353,23 +363,8 @@ export default function App() {
     return map;
   }, [state.tables]);
 
-  // MF-2：使用後端真實表名 daily_log
-  const todayLog = useMemo(
-    () => (state.tables[TABLES.DAILY_LOG] || []).find((d) => d.date === todayStr && !d.is_deleted) || null,
-    [state.tables, todayStr]
-  );
-
   const nsMetrics = useMemo(() => computeNanShanMetrics(state.tables, todayStr), [state.tables, todayStr]);
   const bossMetrics = useMemo(() => computeBossMetrics(state.tables, todayStr), [state.tables, todayStr]);
-
-  // MF-2：使用後端真實表名 hp_activities
-  const hpTodayActions = useMemo(
-    () =>
-      (state.tables[TABLES.HP_ACTIVITIES] || [])
-        .filter((a) => !a.is_deleted && a.date === todayStr)
-        .reduce((s, a) => s + Number(a.count || 1), 0),
-    [state.tables, todayStr]
-  );
 
   // MF-2：統一檢查 status === 'answered'
   const unreadIntelCount = useMemo(
@@ -382,108 +377,161 @@ export default function App() {
     [state.tables, selectedClientId]
   );
 
-  // --- Handlers (MF-1 & MF-2 全契約對齊) ---
-  const handleSaveDailyLog = async (patch) => {
-    const row = {
-      ...(todayLog || { id: `DAY-${todayStr}`, date: todayStr, mode: configMap.mode || '衝刺' }),
-      ...patch,
-      date: todayStr
-    };
-    persistState((prev) => {
-      const list = (prev.tables[TABLES.DAILY_LOG] || []).filter((d) => d.date !== todayStr);
-      return { ...prev, tables: { ...prev.tables, [TABLES.DAILY_LOG]: [...list, row] } };
+  // --- v2.4 計分總表與獎勵（前後端共用 rules.js） ---
+  const scoreboard = useMemo(() => XYRules.computeScoreboard(state.tables, configMap, todayStr), [state.tables, configMap, todayStr]);
+  const rewards = useMemo(() => XYRules.computeRewards(state.tables, configMap, todayStr), [state.tables, configMap, todayStr]);
+
+  const setTable = (prev, name, rows) => ({ ...prev, tables: { ...prev.tables, [name]: rows } });
+  const upsertLocal = (prev, name, rowsIn) => {
+    const list = [...(prev.tables[name] || [])];
+    const byId = new Map(list.map((r, i) => [r.id, i]));
+    rowsIn.forEach((r) => {
+      if (!r || !r.id) return;
+      if (byId.has(r.id)) list[byId.get(r.id)] = r;
+      else list.push(r);
     });
-    const res = await mutateRemote(ACTIONS.SAVE_DAILY_LOG, row);
-    if (res && !res.queued && res.data && res.data.id) {
-      persistState((prev) => {
-        const list = (prev.tables[TABLES.DAILY_LOG] || []).filter((d) => d.date !== todayStr);
-        return { ...prev, tables: { ...prev.tables, [TABLES.DAILY_LOG]: [...list, res.data] } };
-      });
-    }
+    return setTable(prev, name, list);
   };
 
-  const handleRecordNsActivity = async (actInput) => {
-    const steps = actInput.card === 'recruit' ? NS_RECRUIT_STEPS : NS_SALES_STEPS;
-    const step = steps.find((s) => s.code === actInput.step_code) || { points: 1, label: actInput.step_code };
-    const row = {
-      id: `NS-ACT-${ulid()}`,
-      date: todayStr,
-      ...actInput,
-      points: step.points
-    };
-    persistState((prev) => ({
-      ...prev,
-      tables: { ...prev.tables, [TABLES.NS_ACTIVITIES]: [...(prev.tables[TABLES.NS_ACTIVITIES] || []), row] }
-    }));
+  /**
+   * v2.4 全面樂觀更新：先改畫面（同步 setState，< 50ms），背景送出；
+   * 4xx → 回滾並提示；離線或 5xx → mutateRemote 入佇列補送（畫面保留）。
+   */
+  const optimisticMutate = async (apply, rollback, action, payload, { okMsg, queuedMsg, onData } = {}) => {
+    persistState(apply);
     try {
-      const res = await mutateRemote(ACTIONS.RECORD_NS_ACTIVITY, row);
-      // MF-6：合併後端回傳的 data.recorded（含連帶補記列）並同步更新客戶聯絡日
-      if (res && !res.queued && Array.isArray(res.data?.recorded)) {
-        persistState((prev) => {
-          const existing = [...(prev.tables[TABLES.NS_ACTIVITIES] || [])];
-          const byId = new Map(existing.map((r, i) => [r.id, i]));
-          res.data.recorded.forEach((rec) => {
-            if (byId.has(rec.id)) existing[byId.get(rec.id)] = rec;
-            else existing.push(rec);
-          });
-          let nextClients = prev.tables[TABLES.NS_CLIENTS] || [];
-          if (row.client_id) {
-            nextClients = nextClients.map((c) => {
-              if (c.id !== row.client_id) return c;
-              const cadence = Number(c.cadence_days) || 14;
-              return { ...c, last_contact_date: todayStr, next_contact_date: addDays(todayStr, cadence) };
-            });
-          }
-          return {
-            ...prev,
-            tables: {
-              ...prev.tables,
-              [TABLES.NS_ACTIVITIES]: existing,
-              [TABLES.NS_CLIENTS]: nextClients
-            }
-          };
-        });
+      const res = await mutateRemote(action, payload);
+      if (res?.queued) {
+        if (queuedMsg) showToast(queuedMsg);
+        return res;
       }
-      showToast(res?.queued ? `已暫存 ${step.label}（待同步）` : `已記錄 ${step.label} (+${step.points})`);
+      if (onData && res?.data) persistState((prev) => onData(prev, res.data));
+      if (okMsg) showToast(typeof okMsg === 'function' ? okMsg(res?.data) : okMsg);
+      return res;
     } catch (err) {
-      // MF-D：4xx 衝突或驗證錯誤時撤回樂觀寫入
-      persistState((prev) => ({
-        ...prev,
-        tables: {
-          ...prev.tables,
-          [TABLES.NS_ACTIVITIES]: (prev.tables[TABLES.NS_ACTIVITIES] || []).filter((a) => a.id !== row.id)
-        }
-      }));
-      showToast(err?.message || '記錄失敗');
+      persistState(rollback);
+      showToast(`${err?.message || '寫入失敗'}（已還原）`);
+      return { error: err };
     }
   };
 
-  const handleQuickPlusOne = async (kind) => {
-    if (kind === 'ns_appt' || kind === 'ns_new_prospect') {
-      const stepCode = kind === 'ns_appt' ? 'appt' : 'new_prospect';
-      await handleRecordNsActivity({ card: 'sales', step_code: stepCode });
-    } else if (kind === 'hp_action') {
-      const row = { id: `HP-ACT-${ulid()}`, date: todayStr, type: 'outreach', count: 1 };
-      persistState((prev) => ({
-        ...prev,
-        tables: { ...prev.tables, [TABLES.HP_ACTIVITIES]: [...(prev.tables[TABLES.HP_ACTIVITIES] || []), row] }
-      }));
-      const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.HP_ACTIVITIES, row });
-      showToast(res?.queued ? '已暫存 HY.Pingu 對外行動 +1' : '已記錄 HY.Pingu 對外行動 +1');
-    }
-  };
+  // Undo 倒數
+  useEffect(() => {
+    if (!undoInfo) return undefined;
+    const tick = () => {
+      const left = Math.max(0, undoInfo.expires - Date.now());
+      setUndoLeft(Math.ceil(left / 1000));
+      if (left <= 0) setUndoInfo(null);
+    };
+    tick();
+    const id = setInterval(tick, 250);
+    return () => clearInterval(id);
+  }, [undoInfo]);
 
-  const handleAddCalendarEvent = async (ev) => {
-    const localEv = { event_id: `CAL-${ulid()}`, ...ev };
-    persistState((prev) => ({ ...prev, calendarEvents: [...(prev.calendarEvents || []), localEv] }));
-    const res = await mutateRemote(ACTIONS.UPSERT_CALENDAR_EVENT, {
-      title: ev.title,
-      start_iso: ev.start_iso,
-      end_iso: ev.end_iso,
-      category: ev.category,
-      description: ev.description || ''
+  /** 三條線計分：本機先算好主紀錄與補記列（同一個 id 送後端），回應後以後端資料校正 */
+  const handleRecordActivity = async ({ line, step_code, units = 1, client_id = '', project_id = '', note = '', accompany_type = '' }) => {
+    const step = XYRules.findStep(line, step_code);
+    if (!step) return;
+    const isHp = line === 'hp';
+    const table = isHp ? TABLES.HP_ACTIVITIES : TABLES.NS_ACTIVITIES;
+    const u = step.standalone ? 1 : Math.max(1, Number(units) || 1);
+    const mainId = `${isHp ? 'HP' : 'NS'}-ACT-${ulid()}`;
+    const project = isHp && project_id ? (state.tables[TABLES.HP_PROJECTS] || []).find((p) => p.id === project_id) : null;
+    const cid = isHp ? (client_id || project?.client_id || '') : client_id;
+    const existingProjectCodes = new Set(
+      project ? (state.tables[TABLES.HP_ACTIVITIES] || []).filter((a) => !a.is_deleted && a.project_code === project_id).map((a) => a.type) : []
+    );
+    const mk = (s, id, isBackfill) => (isHp
+      ? { id, date: todayStr, type: s.code, count: u, units: u, points: s.points * u, is_backfill: isBackfill, parent_act_id: isBackfill ? mainId : '', client_id: cid, project_code: project_id, _local: true }
+      : { id, date: todayStr, card: line === 'recruit' ? 'recruit' : 'sales', step_code: s.code, units: u, points: s.points * u, is_backfill: isBackfill, parent_act_id: isBackfill ? mainId : '', client_id: cid, note, accompany_type, _local: true });
+    const localRows = [mk(step, mainId, false)];
+    XYRules.backfillStepsFor(line, step_code).forEach((b) => {
+      if (project && existingProjectCodes.has(b.code)) return;
+      localRows.push(mk(b, `${mainId}-bf-${b.code}`, true));
     });
-    showToast(res?.queued ? '行程已暫存於本機佇列' : '已加入行事曆');
+    const totalPts = localRows.reduce((sum, r) => sum + r.points, 0);
+    const projectPatch = project && step.stage && !project[`${step.stage}_date`] ? { ...project, [`${step.stage}_date`]: todayStr } : null;
+    const ownIds = new Set(localRows.map((r) => r.id));
+
+    const apply = (prev) => {
+      let next = upsertLocal(prev, table, localRows);
+      if (projectPatch) next = upsertLocal(next, TABLES.HP_PROJECTS, [projectPatch]);
+      if (!isHp && cid) {
+        next = setTable(next, TABLES.NS_CLIENTS, (next.tables[TABLES.NS_CLIENTS] || []).map((c) => (c.id === cid ? { ...c, last_contact_date: todayStr, next_contact_date: addDays(todayStr, Number(c.cadence_days) || 14) } : c)));
+      }
+      return next;
+    };
+    const rollback = (prev) => {
+      let next = setTable(prev, table, (prev.tables[table] || []).filter((r) => !ownIds.has(r.id)));
+      if (projectPatch && project) next = upsertLocal(next, TABLES.HP_PROJECTS, [project]);
+      return next;
+    };
+    const payload = isHp
+      ? { id: mainId, step_code, units: u, project_id, client_id: cid, date: todayStr }
+      : { id: mainId, card: line === 'recruit' ? 'recruit' : 'sales', step_code, units: u, client_id: cid, date: todayStr, note, accompany_type };
+    setUndoInfo({ table, parent_act_id: mainId, label: `${step.label} +${totalPts}`, expires: Date.now() + UNDO_WINDOW_MS, rowIds: [...ownIds], projectBefore: projectPatch ? project : null });
+    const res = await optimisticMutate(apply, rollback, isHp ? ACTIONS.RECORD_HP_ACTIVITY : ACTIONS.RECORD_NS_ACTIVITY, payload, {
+      queuedMsg: `已暫存 ${step.label}（待同步）`,
+      onData: (prev, data) => {
+        if (!Array.isArray(data.recorded)) return prev;
+        let next = setTable(prev, table, (prev.tables[table] || []).filter((r) => !(r._local && ownIds.has(r.id) && r.id !== mainId)));
+        next = upsertLocal(next, table, data.recorded);
+        if (data.project) next = upsertLocal(next, TABLES.HP_PROJECTS, [data.project]);
+        return next;
+      }
+    });
+    if (res?.error) setUndoInfo((cur) => (cur && cur.parent_act_id === mainId ? null : cur));
+    return res;
+  };
+
+  /** 5 秒內 Undo（或名單上的「回退」）：主紀錄＋補記一起撤；還在離線佇列就直接從佇列抽掉 */
+  const undoRecorded = async ({ table, parent_act_id, projectBefore = null }) => {
+    const snapshot = (state.tables[table] || []).filter((r) => r.id === parent_act_id || r.parent_act_id === parent_act_id);
+    const main = snapshot.find((r) => r.id === parent_act_id);
+    let projectRestore = projectBefore;
+    if (!projectRestore && main && table === TABLES.HP_ACTIVITIES && main.project_code) {
+      const st = XYRules.findStep('hp', main.type);
+      const prj = (state.tables[TABLES.HP_PROJECTS] || []).find((p) => p.id === main.project_code);
+      if (prj && st?.stage && prj[`${st.stage}_date`] === main.date) projectRestore = { ...prj, [`${st.stage}_date`]: '' };
+    }
+    const projectNow = projectRestore ? (state.tables[TABLES.HP_PROJECTS] || []).find((p) => p.id === projectRestore.id) : null;
+    const apply = (prev) => {
+      let next = setTable(prev, table, (prev.tables[table] || []).filter((r) => r.id !== parent_act_id && r.parent_act_id !== parent_act_id));
+      if (projectRestore) next = upsertLocal(next, TABLES.HP_PROJECTS, [projectRestore]);
+      return next;
+    };
+    const rollback = (prev) => {
+      let next = upsertLocal(prev, table, snapshot);
+      if (projectNow) next = upsertLocal(next, TABLES.HP_PROJECTS, [projectNow]);
+      return next;
+    };
+    setUndoInfo(null);
+    const dropped = dropQueuedMutations((op) => op.payload && op.payload.id === parent_act_id);
+    if (dropped > 0) {
+      persistState(apply);
+      refreshQueueState();
+      showToast('已復原（尚未送出的紀錄已從佇列移除）');
+      return;
+    }
+    await optimisticMutate(apply, rollback, ACTIONS.UNDO_ACTIVITY, { table, parent_act_id }, { okMsg: '已復原，分數與件數歸原', queuedMsg: '已復原（待同步）' });
+  };
+
+  const handleRevertNsStage = (act) => undoRecorded({ table: TABLES.NS_ACTIVITIES, parent_act_id: act.id });
+
+  const handleUpdateNextContact = async (client, nextDate) => {
+    const before = (state.tables[TABLES.NS_CLIENTS] || []).find((c) => c.id === client.id);
+    if (!before) return;
+    await optimisticMutate(
+      (prev) => upsertLocal(prev, TABLES.NS_CLIENTS, [{ ...before, next_contact_date: nextDate }]),
+      (prev) => upsertLocal(prev, TABLES.NS_CLIENTS, [before]),
+      ACTIONS.UPDATE_NS_NEXT_CONTACT,
+      { client_id: client.id, next_contact_date: nextDate },
+      {
+        queuedMsg: '定聯日期已暫存（待同步）',
+        onData: (prev, data) => (data.client ? upsertLocal(prev, TABLES.NS_CLIENTS, [data.client]) : prev),
+        okMsg: (data) => (nextDate ? `下次定聯 ${nextDate}${data?.calendar?.synced ? '・已同步 Aiteam 日曆' : '・日曆未同步（請在設定填 Aiteam 日曆 ID）'}` : '已清除下次定聯')
+      }
+    );
   };
 
   const handleUpsertClient = async (cli) => {
@@ -493,69 +541,228 @@ export default function App() {
       tier: computeCompositeTier(cli),
       updated_at: new Date().toISOString()
     };
-    persistState((prev) => {
-      const others = (prev.tables[TABLES.NS_CLIENTS] || []).filter((c) => c.id !== row.id);
-      return { ...prev, tables: { ...prev.tables, [TABLES.NS_CLIENTS]: [row, ...others] } };
-    });
-    const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.NS_CLIENTS, row });
-    showToast(res?.queued ? `已暫存名單：${row.display_name}` : `已儲存名單：${row.display_name}（${row.tier}）`);
+    const before = (state.tables[TABLES.NS_CLIENTS] || []).find((c) => c.id === row.id);
+    await optimisticMutate(
+      (prev) => setTable(prev, TABLES.NS_CLIENTS, [row, ...(prev.tables[TABLES.NS_CLIENTS] || []).filter((c) => c.id !== row.id)]),
+      (prev) => setTable(prev, TABLES.NS_CLIENTS, before ? (prev.tables[TABLES.NS_CLIENTS] || []).map((c) => (c.id === row.id ? before : c)) : (prev.tables[TABLES.NS_CLIENTS] || []).filter((c) => c.id !== row.id)),
+      ACTIONS.UPSERT_ROW,
+      { table: TABLES.NS_CLIENTS, row },
+      { okMsg: `已儲存名單：${row.display_name}（${row.tier}）`, queuedMsg: `已暫存名單：${row.display_name}` }
+    );
   };
 
   const handleAddFamilyMember = async (fam) => {
     const row = { id: `NS-FAM-${ulid()}`, ...fam };
-    persistState((prev) => ({
-      ...prev,
-      tables: { ...prev.tables, [TABLES.NS_FAMILY_MEMBERS]: [...(prev.tables[TABLES.NS_FAMILY_MEMBERS] || []), row] }
-    }));
-    const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.NS_FAMILY_MEMBERS, row });
-    showToast(res?.queued ? '已暫存家族成員' : '已新增家族成員');
+    await optimisticMutate(
+      (prev) => upsertLocal(prev, TABLES.NS_FAMILY_MEMBERS, [row]),
+      (prev) => setTable(prev, TABLES.NS_FAMILY_MEMBERS, (prev.tables[TABLES.NS_FAMILY_MEMBERS] || []).filter((r) => r.id !== row.id)),
+      ACTIONS.UPSERT_ROW, { table: TABLES.NS_FAMILY_MEMBERS, row }, { okMsg: '已新增家族成員', queuedMsg: '已暫存家族成員' }
+    );
   };
 
   const handleAddCase = async (cs) => {
     const row = { id: `NS-CASE-${ulid()}`, application_date: '', proposal_date: todayStr, ...cs };
-    persistState((prev) => ({
-      ...prev,
-      tables: { ...prev.tables, [TABLES.NS_CASES]: [...(prev.tables[TABLES.NS_CASES] || []), row] }
-    }));
-    const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.NS_CASES, row });
-    showToast(res?.queued ? '已暫存保單案件' : '已新增保單案件');
+    await optimisticMutate(
+      (prev) => upsertLocal(prev, TABLES.NS_CASES, [row]),
+      (prev) => setTable(prev, TABLES.NS_CASES, (prev.tables[TABLES.NS_CASES] || []).filter((r) => r.id !== row.id)),
+      ACTIONS.UPSERT_ROW, { table: TABLES.NS_CASES, row }, { okMsg: '已新增保單案件', queuedMsg: '已暫存保單案件' }
+    );
   };
 
-  // MF-2：HY.Pingu 新案先寫 hp_clients 再寫 hp_projects
-  const handleCreateHpDeal = async ({ business_name, area, packages, quote_amount, inquiry_date }) => {
-    const clientRow = {
-      id: `HP-CLI-${ulid()}`,
-      business_name,
-      area
-    };
+  // HY.Pingu 新案先寫 hp_clients 再寫 hp_projects；報價選填（空字串＝尚未報價）
+  const handleCreateHpDeal = async ({ business_name, area, packages, quote_amount, inquiry_date, source }) => {
+    const clientRow = { id: `HP-CLI-${ulid()}`, business_name, area, source: source || '' };
     const projectRow = {
       id: `HP-PRJ-${ulid()}`,
       client_id: clientRow.id,
       packages,
-      quote_amount: Number(quote_amount || 0),
-      inquiry_date: inquiry_date || todayStr
+      quote_amount: quote_amount === '' || quote_amount === null || quote_amount === undefined ? '' : Number(quote_amount),
+      inquiry_date: inquiry_date || todayStr,
+      status: 'active'
     };
-    persistState((prev) => ({
-      ...prev,
-      tables: {
-        ...prev.tables,
-        [TABLES.HP_CLIENTS]: [clientRow, ...(prev.tables[TABLES.HP_CLIENTS] || [])],
-        [TABLES.HP_PROJECTS]: [projectRow, ...(prev.tables[TABLES.HP_PROJECTS] || [])]
-      }
-    }));
-    await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.HP_CLIENTS, row: clientRow });
-    const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.HP_PROJECTS, row: projectRow });
-    showToast(res?.queued ? `已暫存 HY.Pingu 案件：${business_name}` : `已建立 HY.Pingu 案件：${business_name}`);
+    const rollback = (prev) => {
+      let next = setTable(prev, TABLES.HP_CLIENTS, (prev.tables[TABLES.HP_CLIENTS] || []).filter((r) => r.id !== clientRow.id));
+      return setTable(next, TABLES.HP_PROJECTS, (next.tables[TABLES.HP_PROJECTS] || []).filter((r) => r.id !== projectRow.id));
+    };
+    const r1 = await optimisticMutate(
+      (prev) => {
+        const next = setTable(prev, TABLES.HP_CLIENTS, [clientRow, ...(prev.tables[TABLES.HP_CLIENTS] || [])]);
+        return setTable(next, TABLES.HP_PROJECTS, [projectRow, ...(next.tables[TABLES.HP_PROJECTS] || [])]);
+      },
+      rollback, ACTIONS.UPSERT_ROW, { table: TABLES.HP_CLIENTS, row: clientRow }
+    );
+    if (r1?.error) return;
+    await optimisticMutate((prev) => prev, rollback, ACTIONS.UPSERT_ROW, { table: TABLES.HP_PROJECTS, row: projectRow }, {
+      okMsg: `已建立 HY.Pingu 案件：${business_name}`, queuedMsg: `已暫存 HY.Pingu 案件：${business_name}`
+    });
   };
 
-  const handleUpsertHpProject = async (proj) => {
-    const row = { id: proj.id || `HP-PRJ-${ulid()}`, ...proj };
-    persistState((prev) => {
-      const others = (prev.tables[TABLES.HP_PROJECTS] || []).filter((p) => p.id !== row.id);
-      return { ...prev, tables: { ...prev.tables, [TABLES.HP_PROJECTS]: [row, ...others] } };
+  /** 案件階段推進：有分數的階段走 recordHpActivity（同時寫案件日期）；製作中不計分，直接改日期 */
+  const handleAdvanceHpStage = async (proj, stage) => {
+    const code = HP_STAGE_TO_CODE[stage.key];
+    if (code) {
+      if (stage.key === 'quote' && proj.proposal_date) {
+        await handleUpdateHpProject(proj, 'edit', { quote_date: todayStr });
+        return;
+      }
+      await handleRecordActivity({ line: 'hp', step_code: code, project_id: proj.id, units: 1 });
+      return;
+    }
+    await handleUpdateHpProject(proj, 'edit', { [stage.dateField]: todayStr });
+  };
+
+  const handleUpdateHpProject = async (proj, op, fields = {}) => {
+    const before = (state.tables[TABLES.HP_PROJECTS] || []).find((p) => p.id === proj.id);
+    if (!before) return;
+    let after = { ...before };
+    if (op === 'edit') {
+      Object.entries(fields).forEach(([k, v]) => { after[k] = k === 'quote_amount' ? (String(v).trim() === '' ? '' : Number(v)) : v; });
+    } else if (op === 'cancel' || op === 'reactivate') {
+      after.status = op === 'cancel' ? 'cancelled' : 'active';
+    } else if (op === 'revert') {
+      let last = '';
+      HP_STAGE_ORDER.forEach((st) => { if (before[`${st}_date`]) last = st; });
+      if (!last || last === 'inquiry') { showToast('已在第一階段，無法再回退'); return; }
+      after[`${last}_date`] = '';
+      if (last === 'proposal') after.quote_date = '';
+    }
+    const actsBefore = state.tables[TABLES.HP_ACTIVITIES] || [];
+    const apply = (prev) => {
+      if (op === 'delete') {
+        const next = setTable(prev, TABLES.HP_PROJECTS, (prev.tables[TABLES.HP_PROJECTS] || []).filter((p) => p.id !== proj.id));
+        return setTable(next, TABLES.HP_ACTIVITIES, (next.tables[TABLES.HP_ACTIVITIES] || []).filter((a) => a.project_code !== proj.id));
+      }
+      return upsertLocal(prev, TABLES.HP_PROJECTS, [after]);
+    };
+    const rollback = (prev) => {
+      const next = upsertLocal(prev, TABLES.HP_PROJECTS, [before]);
+      return op === 'delete' ? setTable(next, TABLES.HP_ACTIVITIES, actsBefore) : next;
+    };
+    const labels = { edit: '案件已更新', cancel: '案件已取消', reactivate: '案件已恢復', revert: '已回退一個階段', delete: '案件已刪除' };
+    await optimisticMutate(apply, rollback, ACTIONS.UPDATE_HP_PROJECT, { id: proj.id, op, fields }, {
+      okMsg: labels[op], queuedMsg: `${labels[op]}（待同步）`,
+      onData: (prev, data) => {
+        let next = data.project ? upsertLocal(prev, TABLES.HP_PROJECTS, [data.project]) : prev;
+        if (Array.isArray(data.activities_removed) && data.activities_removed.length) {
+          const gone = new Set(data.activities_removed);
+          next = setTable(next, TABLES.HP_ACTIVITIES, (next.tables[TABLES.HP_ACTIVITIES] || []).filter((a) => !gone.has(a.id)));
+        }
+        return next;
+      }
     });
-    const res = await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.HP_PROJECTS, row });
-    showToast(res?.queued ? '已暫存 HY.Pingu 進度' : 'HY.Pingu 階段已更新');
+  };
+
+  // --- AI 任務卡 ---
+  const handleToggleTask = async (task) => {
+    const done = task.status !== 'done';
+    const after = { ...task, status: done ? 'done' : 'open', done_at: done ? new Date().toISOString() : '', done_count: done && Number(task.target_count) > 0 ? Number(task.target_count) : task.done_count };
+    await optimisticMutate(
+      (prev) => upsertLocal(prev, TABLES.AI_TASKS, [after]),
+      (prev) => upsertLocal(prev, TABLES.AI_TASKS, [task]),
+      ACTIONS.TOGGLE_AI_TASK, { id: task.id, done },
+      { onData: (prev, data) => (data.id ? upsertLocal(prev, TABLES.AI_TASKS, [data]) : prev) }
+    );
+  };
+
+  const handleUpsertTask = async (input) => {
+    const row = { id: input.id || `TSK-${ulid()}`, source: 'user_web', ...input };
+    await optimisticMutate(
+      (prev) => upsertLocal(prev, TABLES.AI_TASKS, [row]),
+      (prev) => setTable(prev, TABLES.AI_TASKS, (prev.tables[TABLES.AI_TASKS] || []).filter((t) => t.id !== row.id)),
+      ACTIONS.UPSERT_AI_TASK, row,
+      { okMsg: '已加入任務', queuedMsg: '任務已暫存（待同步）', onData: (prev, data) => (data.id ? upsertLocal(prev, TABLES.AI_TASKS, [data]) : prev) }
+    );
+  };
+
+  /** 假期／模式：本機先套用（與後端 setDayMode 同規則），回應後以後端資料校正 */
+  const handleSetDayMode = async (input) => {
+    const start = input.start || input.date;
+    const end = input.end || input.date || start;
+    const mode = input.day_mode;
+    const prevCfg = (state.tables[TABLES.SYSTEM_CONFIG] || []).find((c) => c.config_key === 'holiday_ranges_json');
+    const prevLogs = state.tables[TABLES.DAILY_LOG] || [];
+    let ranges = safeJson(configMap.holiday_ranges_json, []);
+    if (!Array.isArray(ranges)) ranges = [];
+    const touches = mode === 'holiday' || mode === 'clear';
+    let nextRanges = ranges;
+    if (touches) {
+      nextRanges = [];
+      ranges.forEach((r) => {
+        const rEnd = r.end || r.start;
+        if (rEnd < start || r.start > end) { nextRanges.push(r); return; }
+        if (r.start < start) nextRanges.push({ ...r, end: addDays(start, -1) });
+        if (rEnd > end) nextRanges.push({ ...r, start: addDays(end, 1) });
+      });
+      if (mode === 'holiday' && end > start) nextRanges.push({ start, end, label: input.label || '假期' });
+    }
+    const dates = XYRules.eachDate(start, end);
+    const apply = (prev) => {
+      let next = prev;
+      if (touches) {
+        const others = (next.tables[TABLES.SYSTEM_CONFIG] || []).filter((c) => c.config_key !== 'holiday_ranges_json');
+        next = setTable(next, TABLES.SYSTEM_CONFIG, [...others, { ...(prevCfg || { id: 'CFG-holiday_ranges_json' }), config_key: 'holiday_ranges_json', config_value: JSON.stringify(nextRanges) }]);
+      }
+      const want = mode === 'holiday' && end === start ? 'holiday' : (mode === 'holiday' || mode === 'clear' ? '' : mode);
+      const logs = [...(next.tables[TABLES.DAILY_LOG] || [])];
+      dates.forEach((d) => {
+        const idx = logs.findIndex((l) => l.date === d);
+        if (idx >= 0) logs[idx] = { ...logs[idx], day_mode: want };
+        else if (want) logs.push({ id: `DAY-${d}`, date: d, day_mode: want });
+      });
+      return setTable(next, TABLES.DAILY_LOG, logs);
+    };
+    const rollback = (prev) => {
+      let next = setTable(prev, TABLES.DAILY_LOG, prevLogs);
+      const others = (next.tables[TABLES.SYSTEM_CONFIG] || []).filter((c) => c.config_key !== 'holiday_ranges_json');
+      return setTable(next, TABLES.SYSTEM_CONFIG, prevCfg ? [...others, prevCfg] : others);
+    };
+    await optimisticMutate(apply, rollback, ACTIONS.SET_DAY_MODE, { start, end, day_mode: mode, label: input.label || '' }, {
+      okMsg: mode === 'holiday' ? '已標記假期（目標自動折算）' : mode === 'clear' ? '已清除模式' : `已設為${XYRules.MODE_LABELS[mode]}模式`,
+      queuedMsg: '模式已暫存（待同步）',
+      onData: (prev, data) => (Array.isArray(data.daily_logs) ? upsertLocal(prev, TABLES.DAILY_LOG, data.daily_logs) : prev)
+    });
+  };
+
+  // --- 三層獎勵與願望清單 ---
+  const handleClaimReward = async (input) => {
+    const ledgerBefore = state.tables[TABLES.REWARDS_LEDGER] || [];
+    let apply = (prev) => prev;
+    if (input.op === 'claim') {
+      const item = rewards.claimable.find((c) => c.trigger_rule === input.trigger_rule);
+      if (!item) return;
+      const rows = item.rewards
+        .filter((r) => !(r.reward_type === 'shield_card' && !(Number(r.token_delta) > 0)))
+        .map((r, i) => ({ id: `RWD-LOCAL-${ulid()}-${i}`, date: todayStr, tier: item.tier, trigger_rule: item.trigger_rule, reward_type: r.reward_type, amount_or_min: r.amount_or_min ?? '', token_delta: r.token_delta ?? 0, status: 'claimed', note: item.label, _local: true }));
+      apply = (prev) => upsertLocal(prev, TABLES.REWARDS_LEDGER, rows);
+    } else if (input.op === 'upsert_wish') {
+      const existing = ledgerBefore.find((r) => r.id === input.id);
+      const row = { ...(existing || { id: `WISH-LOCAL-${ulid()}`, tier: 'wishlist', reward_type: 'wishlist_unlock', status: 'open', token_delta: 0, date: todayStr }), wishlist_title: input.wishlist_title, wishlist_note: input.wishlist_note, amount_or_min: input.token_goal || 0, _local: !existing };
+      apply = (prev) => upsertLocal(prev, TABLES.REWARDS_LEDGER, [row]);
+    } else if (input.op === 'use') {
+      apply = (prev) => setTable(prev, TABLES.REWARDS_LEDGER, (prev.tables[TABLES.REWARDS_LEDGER] || []).map((r) => (r.id === input.ledger_id ? { ...r, status: 'used' } : r)));
+    }
+    const rollback = (prev) => setTable(prev, TABLES.REWARDS_LEDGER, ledgerBefore);
+    await optimisticMutate(apply, rollback, ACTIONS.CLAIM_REWARD, input, {
+      okMsg: input.op === 'claim' ? '獎勵已入帳' : input.op === 'upsert_wish' ? '願望已儲存' : input.op === 'redeem_wish' ? '願望已兌換' : '已更新',
+      queuedMsg: '已暫存（待同步）',
+      onData: (prev, data) => {
+        const fresh = [...(data.claimed || []), data.wish, data.ledger, data.spent].filter((r) => r && r.id);
+        const cleaned = setTable(prev, TABLES.REWARDS_LEDGER, (prev.tables[TABLES.REWARDS_LEDGER] || []).filter((r) => !r._local));
+        return fresh.length ? upsertLocal(cleaned, TABLES.REWARDS_LEDGER, fresh) : prev;
+      }
+    });
+  };
+
+  const handleToggleMilestone = (id) => {
+    const list = safeJson(configMap.boss_milestones_json, null);
+    const base = Array.isArray(list) ? list : [
+      { id: 'exam_ins', kind: 'exam', label: '產險證照', deadline: '2027-02-28', done: false },
+      { id: 'exam_toeic', kind: 'exam', label: '英文 TOEIC 300–400', deadline: '2027-04-30', done: false },
+      { id: 'exam_ja', kind: 'exam', label: '日文檢定', deadline: '2027-12-31', done: false },
+      { id: 'exam_ko', kind: 'exam', label: '韓文檢定', deadline: '2027-12-31', done: false }
+    ];
+    const next = base.map((m) => (m.id === id ? { ...m, done: !m.done } : m));
+    handleUpdateConfig('boss_milestones_json', JSON.stringify(next));
   };
 
   /**
@@ -663,21 +870,6 @@ export default function App() {
     showToast(res?.queued ? '金額變動已暫存於本機' : '已記錄金額變動');
   };
 
-  const handleToggleMiniBossCondition = async (boss, condIdx) => {
-    const conds = safeJson(boss.conditions_json, []);
-    const nextConds = conds.map((c, i) => (i === condIdx ? { ...c, done: !c.done } : c));
-    const allDone = nextConds.length > 0 && nextConds.every((c) => c.done);
-    const updated = { ...boss, conditions_json: JSON.stringify(nextConds), status: allDone ? 'cleared' : 'active' };
-    persistState((prev) => ({
-      ...prev,
-      tables: {
-        ...prev.tables,
-        [TABLES.SEASONS_BOSS]: (prev.tables[TABLES.SEASONS_BOSS] || []).map((b) => (b.id === boss.id ? updated : b))
-      }
-    }));
-    await mutateRemote(ACTIONS.UPSERT_ROW, { table: TABLES.SEASONS_BOSS, row: updated });
-  };
-
   // MF-1 & MF-2：已讀統一呼叫 updateAiTicket({ id, status: 'acked' })
   const handleAckTicket = async (ticketId) => {
     persistState((prev) => ({
@@ -770,7 +962,7 @@ export default function App() {
         <div className="max-w-xl mx-auto px-4 py-2.5 flex items-center justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-black text-slate-900 text-sm tracking-tight">小穎 OS v2.3.3</span>
+              <span className="font-black text-slate-900 text-sm tracking-tight">小穎 OS v2.4</span>
               {isDemo ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
                   <FlaskConical className="w-3 h-3" /> Demo 預覽
@@ -811,9 +1003,10 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-label="系統設定"
-              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
+              className="relative p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
             >
               <Settings className="w-4 h-4" />
+              {unreadIntelCount > 0 && <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">{unreadIntelCount}</span>}
             </button>
           </div>
         </div>
@@ -828,33 +1021,55 @@ export default function App() {
 
       {/* 主內容區 */}
       <main className="max-w-xl mx-auto px-3.5 pt-3.5">
-        {activeTab === 'today' && (
-          <TodayPage
+        {activeTab === 'calendar' && (
+          <CalendarPage
             todayStr={todayStr}
-            todayLog={todayLog}
             tables={state.tables}
-            nsMetrics={nsMetrics}
-            hpTodayActions={hpTodayActions}
             calendarEvents={state.calendarEvents}
-            mode={configMap.mode || '衝刺'}
-            onSaveDailyLog={handleSaveDailyLog}
-            onQuickPlusOne={handleQuickPlusOne}
-            onQuickClientActivity={handleRecordNsActivity}
-            onSelectClient={(c) => setSelectedClientId(c.id)}
-            onAddCalendarEvent={handleAddCalendarEvent}
+            scoreboard={scoreboard}
+            rewards={rewards}
+            onToggleTask={handleToggleTask}
+            onUpsertTask={handleUpsertTask}
+            onSetDayMode={handleSetDayMode}
+            onClaimReward={handleClaimReward}
           />
         )}
 
-        {activeTab === 'business' && (
-          <BusinessPage
+        {activeTab === 'action' && (
+          <ActionPage
             tables={state.tables}
             todayStr={todayStr}
+            scoreboard={scoreboard}
+            onRecordActivity={handleRecordActivity}
             onSelectClient={(c) => setSelectedClientId(c.id)}
             onUpsertClient={handleUpsertClient}
+            onUpdateNextContact={handleUpdateNextContact}
+            onRevertNsStage={handleRevertNsStage}
             onCreateHpDeal={handleCreateHpDeal}
-            onUpsertHpProject={handleUpsertHpProject}
+            onAdvanceHpStage={handleAdvanceHpStage}
+            onUpdateHpProject={handleUpdateHpProject}
             onOpenSupervisorReport={() => setReportOpen(true)}
           />
+        )}
+
+        {activeTab === 'boss' && (
+          <BossPage
+            todayStr={todayStr}
+            tables={state.tables}
+            configMap={configMap}
+            bossMetrics={bossMetrics}
+            nsMetrics={nsMetrics}
+            rewards={rewards}
+            onRecordMoneyLog={handleRecordMoneyLog}
+            onToggleMilestone={handleToggleMilestone}
+            onClaimReward={handleClaimReward}
+          />
+        )}
+
+        {(activeTab === 'growth' || activeTab === 'intel') && (
+          <button type="button" onClick={() => setActiveTab('calendar')} className="mb-3 text-xs font-bold text-slate-600 flex items-center gap-1">
+            <ArrowLeft className="w-4 h-4" />返回月曆
+          </button>
         )}
 
         {activeTab === 'growth' && (
@@ -863,17 +1078,6 @@ export default function App() {
             todayStr={todayStr}
             onReviewMistake={handleReviewMistake}
             onLogLearningSession={handleLogLearningSession}
-          />
-        )}
-
-        {activeTab === 'stats' && (
-          <StatsPage
-            todayStr={todayStr}
-            bossMetrics={bossMetrics}
-            dailyLogs={state.tables[TABLES.DAILY_LOG]}
-            onRecordMoneyLog={handleRecordMoneyLog}
-            onToggleMiniBossCondition={handleToggleMiniBossCondition}
-            onOpenSupervisorReport={() => setReportOpen(true)}
           />
         )}
 
@@ -894,9 +1098,19 @@ export default function App() {
         </div>
       )}
 
-      {/* 底部拇指區萬用交辦箱 + 導覽列 */}
+      {/* 計分後 5 秒內可 Undo */}
+      {undoInfo && (
+        <div className="fixed bottom-36 left-1/2 -translate-x-1/2 z-40 bg-slate-900 text-white text-xs font-semibold pl-4 pr-1.5 py-1.5 rounded-full shadow-lg flex items-center gap-2" role="status">
+          <span>已記錄 {undoInfo.label}</span>
+          <button type="button" onClick={() => undoRecorded(undoInfo)} className="px-2.5 py-1 rounded-full bg-amber-400 text-slate-950 font-bold flex items-center gap-1">
+            <Undo2 className="w-3.5 h-3.5" />復原 {undoLeft}
+          </button>
+        </div>
+      )}
+
+      {/* 底部拇指區萬用交辦箱 + 導覽列（只留 3 頁） */}
       <UniversalInbox onSubmit={handleInboxSubmit} />
-      <BottomNav activeTab={activeTab} onSelect={setActiveTab} unreadAiCount={unreadIntelCount} />
+      <BottomNav activeTab={activeTab} onSelect={setActiveTab} />
 
       {/* 彈窗們 */}
       <SettingsModal
@@ -915,6 +1129,12 @@ export default function App() {
         onLogout={handleLogout}
         onLogoutAll={handleLogoutAll}
         syncing={syncing}
+        unreadAiCount={unreadIntelCount}
+        onOpenPanel={(panel) => {
+          setSettingsOpen(false);
+          if (panel === 'report') setReportOpen(true);
+          else setActiveTab(panel);
+        }}
       />
 
       <ClientDrawer
@@ -923,7 +1143,7 @@ export default function App() {
         familyMembers={state.tables[TABLES.NS_FAMILY_MEMBERS]}
         activities={state.tables[TABLES.NS_ACTIVITIES]}
         onClose={() => setSelectedClientId('')}
-        onRecordActivity={handleRecordNsActivity}
+        onRecordActivity={(act) => handleRecordActivity({ line: act.card === 'recruit' ? 'recruit' : 'ns', step_code: act.step_code, client_id: act.client_id, units: act.units || 1, note: act.note || '', accompany_type: act.accompany_type || '' })}
         onAddFamilyMember={handleAddFamilyMember}
         onAddCase={handleAddCase}
       />

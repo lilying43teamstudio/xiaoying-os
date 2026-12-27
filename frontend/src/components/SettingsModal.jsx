@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { X, Cloud, RefreshCw, ShieldCheck, LogOut, Smartphone, AlertTriangle, Trash2 } from 'lucide-react';
+import { X, Cloud, RefreshCw, ShieldCheck, LogOut, Smartphone, AlertTriangle, Trash2, Sprout, Radio, ClipboardList, CalendarCheck } from 'lucide-react';
 
 /**
- * v2.3.1 設定彈窗：
+ * v2.4 設定彈窗（含後台抽屜：成長學習／情報室／主管檢視模式）：
  * - 顯示雲端連線／離線暫存狀態
  * - 顯示 4xx 永久失敗之「待處理清單」（MF-4），避免靜默遺失或卡死佇列
  * - 支援「登出此裝置」與「登出所有裝置 (SESSION_EPOCH + 1)」
@@ -19,9 +19,12 @@ export default function SettingsModal({
   onSyncNow,
   onLogout,
   onLogoutAll,
-  syncing
+  syncing,
+  unreadAiCount = 0,
+  onOpenPanel
 }) {
   const [confirmingAll, setConfirmingAll] = useState(false);
+  const [calendarDraft, setCalendarDraft] = useState(null);
 
   if (!open) return null;
 
@@ -102,6 +105,23 @@ export default function SettingsModal({
             </div>
           )}
 
+          {/* v2.4 後台抽屜：前端只留 3 頁，其他功能收在這裡 */}
+          <div className="space-y-2">
+            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">後台</h3>
+            <div className="grid grid-cols-3 gap-2">
+              <button type="button" onClick={() => onOpenPanel?.('growth')} className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center gap-1">
+                <Sprout className="w-4 h-4 text-emerald-600" />成長學習
+              </button>
+              <button type="button" onClick={() => onOpenPanel?.('intel')} className="relative p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center gap-1">
+                <Radio className="w-4 h-4 text-indigo-600" />情報室
+                {unreadAiCount > 0 && <span className="absolute top-1.5 right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">{unreadAiCount}</span>}
+              </button>
+              <button type="button" onClick={() => onOpenPanel?.('report')} className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-800 flex flex-col items-center gap-1">
+                <ClipboardList className="w-4 h-4 text-amber-600" />主管檢視模式
+              </button>
+            </div>
+          </div>
+
           <div className="space-y-3">
             <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">營運規則開關 (system_config)</h3>
             <div className="grid grid-cols-2 gap-3">
@@ -112,26 +132,46 @@ export default function SettingsModal({
                   onChange={(e) => onUpdateConfig('mode', e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                 >
-                  <option value="衝刺">衝刺（日 20 / 週 100）</option>
-                  <option value="一般">一般（日 15 / 週 75）</option>
-                  <option value="軍旅">軍旅（維持作息）</option>
+                  <option value="衝刺">衝刺（日 30／週 150–200／月 600）</option>
+                  <option value="一般">平常（日 20／週 100／月 400）</option>
+                  <option value="軍旅">低電量（日 10／週 50／月 200）</option>
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">南山連帶計分模式</label>
+                <label className="block text-xs font-medium text-slate-600 mb-1" htmlFor="cfg-calendar-id">Aiteam 日曆 ID</label>
+                <div className="flex gap-1">
+                  <input
+                    id="cfg-calendar-id"
+                    value={calendarDraft ?? (configMap.calendar_id || '')}
+                    onChange={(e) => setCalendarDraft(e.target.value)}
+                    placeholder="xxx@group.calendar.google.com"
+                    className="min-w-0 flex-1 px-2 py-2 rounded-xl border border-slate-200 text-xs bg-white"
+                  />
+                  <button
+                    type="button"
+                    aria-label="儲存日曆 ID"
+                    onClick={() => { if (calendarDraft !== null) { onUpdateConfig('calendar_id', calendarDraft.trim()); setCalendarDraft(null); } }}
+                    className="px-2 rounded-xl bg-slate-900 text-white"
+                  >
+                    <CalendarCheck className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs font-medium text-slate-600 mb-1">南山連帶補記模式</label>
                 <select
                   value={configMap.backfill_mode || 'per_event'}
                   onChange={(e) => onUpdateConfig('backfill_mode', e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-sm bg-white"
                 >
-                  <option value="per_event">per_event（每次連帶記）</option>
+                  <option value="per_event">per_event（每次連帶補記）</option>
                   <option value="per_case">per_case（同案不重複補）</option>
                 </select>
               </div>
             </div>
             <div className="flex items-center gap-2 text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>底層分庫隔離：XY_NS 與 XY_HP 各自獨立試算表，換日點固定為每日 04:00 (Asia/Taipei)。</span>
+              <span>底層分庫隔離：XY_NS 與 XY_HP 各自獨立試算表，換日點固定為每日 04:00 (Asia/Taipei)。日曆只寫入 Aiteam 日曆，未設定前不會動到主日曆。</span>
             </div>
           </div>
 

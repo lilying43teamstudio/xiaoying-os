@@ -1,33 +1,22 @@
 /**
- * 小穎外部作業系統 v2.3 — 核心計分、換日、南山 4 欄分級、HY.Pingu 7 階段漏斗與防假規則
+ * 小穎外部作業系統 v2.4 — 核心計分、換日、南山 4 欄分級、HY.Pingu 7 階段漏斗與防假規則
  */
 
-export const NS_SALES_STEPS = [
-  { code: 'new_prospect', label: '新準', points: 1, order: 1 },
-  { code: 'appt', label: '約訪', points: 1, order: 2 },
-  { code: 'meeting', label: '面談', points: 2, order: 3 },
-  { code: 'proposal', label: '送建議書', points: 3, order: 4 },
-  { code: 'application', label: '要保受理', points: 4, order: 5 },
-  { code: 'issued', label: '核保發單', points: 5, order: 6 }
-];
+import XYRules from './rules.js';
 
-export const NS_RECRUIT_STEPS = [
-  { code: 'r_new', label: '新名單', points: 3, order: 1 },
-  { code: 'r_appt', label: '約訪', points: 3, order: 2 },
-  { code: 'r_first', label: '初談', points: 6, order: 3 },
-  { code: 'r_deep', label: '深談', points: 9, order: 4 },
-  { code: 'r_key', label: '關鍵', points: 12, order: 5 },
-  { code: 'r_reg', label: '登錄', points: 15, order: 6 }
-];
+/** v2.4：步驟定義改由共用規則引擎提供（官方名稱，代碼不變；含要求轉介紹） */
+export const NS_SALES_STEPS = XYRules.NS_SALES_STEPS;
+export const NS_RECRUIT_STEPS = XYRules.NS_RECRUIT_STEPS;
+export const HP_STEPS = XYRules.HP_STEPS;
 
 /**
  * 南山手冊準客戶 2×2 信任四格（新增名單必選）
  */
 export const NS_TRUST_GRID = [
-  { code: 'a', title: 'a｜常接觸 × 高信任', desc: '家人、摯友：可直接給建議書' },
-  { code: 'b', title: 'b｜少接觸 × 高信任', desc: '親戚、師長：3 次互動、每次 30 分鐘' },
-  { code: 'c', title: 'c｜常接觸 × 低信任', desc: '店家、興趣圈：12 杯咖啡暖身' },
-  { code: 'd', title: 'd｜少接觸 × 低信任', desc: '陌生名單：先建立接觸點' }
+  { code: 'a', title: 'a｜常接觸 × 高信任', desc: '例：家人、摯友' },
+  { code: 'b', title: 'b｜少接觸 × 高信任', desc: '例：親戚、師長' },
+  { code: 'c', title: 'c｜常接觸 × 低信任', desc: '例：店家、興趣圈' },
+  { code: 'd', title: 'd｜少接觸 × 低信任', desc: '例：陌生名單' }
 ];
 
 /**
@@ -76,18 +65,26 @@ export function computeCompositeTier(cli = {}) {
 
 export const HP_AREAS = ['北投', '士林', '天母', '關渡', '其他'];
 export const HP_PACKAGES = ['品牌官網', 'LINE 官方帳號', '預約系統'];
+/** v2.4 新增「親友轉介紹」 */
+export const HP_SOURCES = ['親友轉介紹', 'Google 搜尋', 'IG／FB', 'LINE', '陌生開發', '其他'];
+
+/** 報價：空字串、null、0 一律顯示「尚未報價」，不顯示 NT$0 */
+export function formatQuote(v) {
+  if (v === '' || v === null || v === undefined || Number(v) === 0 || !Number.isFinite(Number(v))) return '尚未報價';
+  return formatNtd(v);
+}
 
 /**
  * HY.Pingu 獨立 7 階段漏斗（收到訂金或簽約記 won_date）
  */
 export const HP_FUNNEL_STAGES = [
-  { key: 'inquiry', label: '詢問', dateField: 'inquiry_date' },
-  { key: 'diagnosis', label: '診斷', dateField: 'diagnosis_date' },
-  { key: 'proposal', label: '提案', dateField: 'proposal_date' },
-  { key: 'quote', label: '報價', dateField: 'quote_date' },
-  { key: 'won', label: '成交', dateField: 'won_date' },
+  { key: 'inquiry', label: '新增準客戶', dateField: 'inquiry_date' },
+  { key: 'diagnosis', label: '實機 DEMO', dateField: 'diagnosis_date' },
+  { key: 'proposal', label: '正式報價', dateField: 'proposal_date' },
+  { key: 'quote', label: '報價確認', dateField: 'quote_date' },
+  { key: 'won', label: '收訂開工', dateField: 'won_date' },
   { key: 'in_progress', label: '製作中', dateField: 'in_progress_date' },
-  { key: 'delivered', label: '交付', dateField: 'delivered_date' }
+  { key: 'delivered', label: '交機收尾款', dateField: 'delivered_date' }
 ];
 
 export const CALENDAR_CATEGORIES = {
@@ -183,7 +180,7 @@ export function computeNanShanMetrics(tables, todayStr) {
     const counts = Object.fromEntries(steps.map((s) => [s.code, 0]));
     let points = 0;
     list.forEach((a) => {
-      if (counts[a.step_code] !== undefined) counts[a.step_code] += 1;
+      if (counts[a.step_code] !== undefined) counts[a.step_code] += Number(a.units) > 0 ? Number(a.units) : 1;
       points += Number(a.points || 0);
     });
     const apptToMeet = counts.appt > 0 ? Math.round((counts.meeting / counts.appt) * 100) : 0;
@@ -191,10 +188,10 @@ export function computeNanShanMetrics(tables, todayStr) {
     const propToApp = counts.proposal > 0 ? Math.round((counts.application / counts.proposal) * 100) : 0;
 
     let bottleneck = '活動量推進順暢';
-    if (counts.appt < 9) bottleneck = '約訪量尚未達 9 通門檻，優先補齊約訪';
-    else if (counts.meeting === 0 || apptToMeet < 25) bottleneck = '約訪 → 面談轉換偏低，需檢視邀約切入點';
-    else if (counts.proposal === 0 || meetToProp < 40) bottleneck = '面談 → 建議書轉換偏低，需強化需求分析';
-    else if (counts.application === 0 || propToApp < 30) bottleneck = '建議書 → 要保受理卡關，建議找張育銓主管陪訪覆盤';
+    if (counts.appt < 9) bottleneck = '約訪量偏低';
+    else if (counts.meeting === 0 || apptToMeet < 25) bottleneck = '約訪 → 面談轉換偏低';
+    else if (counts.proposal === 0 || meetToProp < 40) bottleneck = '面談 → 建議書轉換偏低';
+    else if (counts.application === 0 || propToApp < 30) bottleneck = '建議書 → 要保受理卡關';
 
     return { points, counts, conversion: { apptToMeet, meetToProp, propToApp }, bottleneck };
   };

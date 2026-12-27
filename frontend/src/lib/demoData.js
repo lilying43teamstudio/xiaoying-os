@@ -15,7 +15,10 @@ export function createDemoState() {
       system_config: [
         { id: 'CFG-001', config_key: 'mode', config_value: '衝刺' },
         { id: 'CFG-002', config_key: 'backfill_mode', config_value: 'per_event' },
-        { id: 'CFG-003', config_key: 'supervisor_name', config_value: '張育銓' }
+        { id: 'CFG-003', config_key: 'supervisor_name', config_value: '張育銓' },
+        { id: 'CFG-004', config_key: 'holiday_ranges_json', config_value: '[]' },
+        { id: 'CFG-005', config_key: 'calendar_id', config_value: '' },
+        { id: 'CFG-006', config_key: 'schema_version', config_value: '2.4' }
       ],
       daily_log: [
         {
@@ -93,6 +96,7 @@ export function createDemoState() {
           client_id: 'NS-DEMO-1',
           card: 'sales',
           step_code: 'appt',
+          units: 1,
           points: 1,
           is_backfill: false,
           note: '約定週四下午喝咖啡聊保單健檢'
@@ -102,8 +106,9 @@ export function createDemoState() {
       hp_clients: [
         {
           id: 'HP-CLI-1',
-          business_name: '北投老字號手沖咖啡',
-          area: '北投'
+          business_name: '北投手沖咖啡（範例）',
+          area: '北投',
+          source: '親友轉介紹'
         }
       ],
       hp_projects: [
@@ -116,6 +121,7 @@ export function createDemoState() {
           diagnosis_date: addDays(today, -8),
           proposal_date: addDays(today, -5),
           quote_date: yesterday,
+          status: 'active',
           won_date: '',
           in_progress_date: '',
           delivered_date: '',
@@ -123,7 +129,7 @@ export function createDemoState() {
         }
       ],
       hp_activities: [
-        { id: 'HP-ACT-1', date: today, type: 'outreach', count: 1 }
+        { id: 'HP-ACT-1', date: today, type: 'hp_contact', count: 1, units: 1, points: 1, is_backfill: false, parent_act_id: '', client_id: 'HP-CLI-1', project_code: '' }
       ],
       learning_stats: [
         {
@@ -186,7 +192,17 @@ export function createDemoState() {
           answer: '今日優先把「火災保險」錯題卡清空，再完成 2 通 a 級名單約訪！'
         }
       ],
-      briefs: []
+      briefs: [],
+      ai_tasks: [
+        { id: 'TSK-DEMO-1', date: today, line: 'ns', title: '約訪 2 位 a 級名單', target_count: 2, done_count: 0, status: 'open', source: 'grok_agent' },
+        { id: 'TSK-DEMO-2', date: today, line: 'learning', title: '產險錯題卡 15 分鐘', target_count: 1, done_count: 0, status: 'open', source: 'grok_agent' },
+        { id: 'TSK-DEMO-3', date: today, line: 'life', title: '23:30 前上床', target_count: 1, done_count: 0, status: 'open', source: 'grok_agent' }
+      ],
+      rewards_ledger: [
+        { id: 'WISH-DEMO-1', date: today, tier: 'wishlist', trigger_rule: '', reward_type: 'wishlist_unlock', amount_or_min: 3, token_delta: 0, status: 'open', wishlist_title: '想買的耳機（範例）', wishlist_note: '' }
+      ],
+      lang_daily_mistakes: [],
+      lang_variant_drills: []
     },
     calendarEvents: []
   };

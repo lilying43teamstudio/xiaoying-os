@@ -19,5 +19,10 @@ export const TABLES = {
   HP_PROJECTS: 'hp_projects',
   HP_ACTIVITIES: 'hp_activities',
   AI_TICKETS: 'ai_tickets',
-  BRIEFS: 'briefs'
+  BRIEFS: 'briefs',
+  // v2.4
+  AI_TASKS: 'ai_tasks',
+  REWARDS_LEDGER: 'rewards_ledger',
+  LANG_DAILY_MISTAKES: 'lang_daily_mistakes',
+  LANG_VARIANT_DRILLS: 'lang_variant_drills'
 };

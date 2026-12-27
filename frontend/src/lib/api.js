@@ -101,6 +101,24 @@ export function enqueueOfflineMutation(op) {
   }
 }
 
+/**
+ * v2.4 Undo：還沒送出的寫入直接從離線佇列抽掉（回傳抽掉幾筆）
+ */
+export function dropQueuedMutations(predicate) {
+  try {
+    const list = getOfflineQueue();
+    const keep = list.filter((op) => !predicate(op));
+    const dropped = list.length - keep.length;
+    if (dropped > 0) {
+      if (keep.length) localStorage.setItem(QUEUE_KEY, JSON.stringify(keep));
+      else localStorage.removeItem(QUEUE_KEY);
+    }
+    return dropped;
+  } catch {
+    return 0;
+  }
+}
+
 export class ApiAuthError extends Error {
   constructor(message, code = 'UNAUTHORIZED', extra = {}) {
     super(message);
